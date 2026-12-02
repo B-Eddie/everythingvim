@@ -1577,34 +1577,47 @@
         } catch (_) {}
       }
 
-      // Handle box-sizing correctly - mirror should match content box
-      const boxSizing = cs.boxSizing;
+      const isInput = el.tagName === "INPUT";
       const paddingLeft = parseFloat(cs.paddingLeft) || 0;
       const paddingRight = parseFloat(cs.paddingRight) || 0;
       const paddingTop = parseFloat(cs.paddingTop) || 0;
+      const paddingBottom = parseFloat(cs.paddingBottom) || 0;
       const borderLeft = parseFloat(cs.borderLeftWidth) || 0;
-      const borderRight = parseFloat(cs.borderRightWidth) || 0;
       const borderTop = parseFloat(cs.borderTopWidth) || 0;
 
+      // Content box in viewport coords. clientWidth/clientHeight exclude
+      // borders AND any visible scrollbar (macOS shows them whenever a mouse
+      // is attached), so wrapping in the mirror matches the real field.
+      let er, contentLeft, contentTop, contentWidth, contentHeight;
       try {
-        mirrorEl.style.whiteSpace = "pre-wrap";
-        mirrorEl.style.wordWrap = "break-word";
-        mirrorEl.style.wordBreak = "break-word";
-        mirrorEl.style.overflowWrap = "break-word";
-        mirrorEl.style.boxSizing = "content-box";
-        mirrorEl.style.overflow = "hidden";
+        er = el.getBoundingClientRect();
+        contentLeft = er.left + borderLeft + paddingLeft;
+        contentTop = er.top + borderTop + paddingTop;
+        contentWidth = Math.max(1, el.clientWidth - paddingLeft - paddingRight);
+        contentHeight = Math.max(1, el.clientHeight - paddingTop - paddingBottom);
 
-        const er = el.getBoundingClientRect();
-        // Calculate content box width (excluding padding and border)
-        const contentWidth = Math.max(
-          1,
-          er.width - paddingLeft - paddingRight - borderLeft - borderRight,
-        );
-        mirrorEl.style.width = contentWidth + "px";
-        mirrorEl.style.left = (er.left + paddingLeft + borderLeft) + "px";
-        mirrorEl.style.top = (er.top + paddingTop + borderTop) + "px";
-        // Set padding to 0 since we're using content-box and positioning manually
+        mirrorEl.style.boxSizing = "content-box";
         mirrorEl.style.padding = "0";
+        mirrorEl.style.border = "0";
+        mirrorEl.style.overflow = "visible";
+        mirrorEl.style.height = "auto";
+        mirrorEl.style.left = "0px";
+        mirrorEl.style.top = "0px";
+        if (isInput) {
+          // Inputs never wrap: lay the line out unbounded and apply the
+          // field's own horizontal scroll afterwards.
+          mirrorEl.style.whiteSpace = "pre";
+          mirrorEl.style.wordWrap = "normal";
+          mirrorEl.style.wordBreak = "normal";
+          mirrorEl.style.overflowWrap = "normal";
+          mirrorEl.style.width = "auto";
+        } else {
+          mirrorEl.style.whiteSpace = "pre-wrap";
+          mirrorEl.style.wordWrap = "break-word";
+          mirrorEl.style.wordBreak = "break-word";
+          mirrorEl.style.overflowWrap = "break-word";
+          mirrorEl.style.width = contentWidth + "px";
+        }
       } catch (_) {
         return null;
       }
@@ -1623,14 +1636,11 @@
       mirrorEl.appendChild(pre);
       mirrorEl.appendChild(mark);
 
-      try {
-        mirrorEl.scrollTop = el.scrollTop;
-        mirrorEl.scrollLeft = el.scrollLeft;
-      } catch (_) {}
-
       let mr = null;
+      let origin = null;
       try {
         mr = mark.getBoundingClientRect();
+        origin = mirrorEl.getBoundingClientRect();
       } catch (_) {
         return null;
       }
@@ -1649,9 +1659,25 @@
       }
 
       const charWidth = mr.width > 0 ? mr.width : measureCharWidth(el, under || " ");
+      // Offsets inside the laid-out text, then shifted by the field's scroll.
+      const left = contentLeft + (mr.left - origin.left) - (el.scrollLeft || 0);
+      let top;
+      if (isInput) {
+        // Single-line inputs center their line box vertically.
+        top = contentTop + Math.max(0, (contentHeight - h) / 2);
+      } else {
+        top = contentTop + (mr.top - origin.top) - (el.scrollTop || 0);
+      }
+      // Caret scrolled out of the field's visible area: nothing to draw.
+      if (
+        top + h <= er.top + borderTop || top >= er.top + borderTop + el.clientHeight ||
+        left + 1 < er.left + borderLeft || left >= er.left + borderLeft + el.clientWidth
+      ) {
+        return null;
+      }
       return {
-        left: mr.left,
-        top: mr.top,
+        left,
+        top,
         height: h,
         width: Math.max(2, charWidth),
       };
