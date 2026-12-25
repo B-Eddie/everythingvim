@@ -548,6 +548,10 @@
   }
 
   function docsExecCmdline() {
+    docsRunCmdline();
+    whileDocsWorksOn(activeExecutor()?.caughtUp?.());
+  }
+  function docsRunCmdline() {
     if (!docsCmdline) return;
     const type = docsCmdline.type;
     const raw = docsCmdline.text;
@@ -555,7 +559,7 @@
     docsCloseCmdline();
 
     if (type === "/" || type === "?") {
-      const pat = String(raw || "").trim();
+      const pat = String(raw || "");
       if (!pat) {
         // Bare "/" repeats the last search, like Vim.
         const last = ex && ex._lastSearch && ex._lastSearch.pattern;
@@ -3513,7 +3517,7 @@
       if (tempNormal) {
         tempNormal = false;
         try {
-          if (docsExecutor && docsExecutor.finishInsert) docsExecutor.finishInsert(insertOps);
+          if (docsExecutor?.finishInsert) whileDocsWorks(docsExecutor.finishInsert(insertOps));
         } catch (_) {}
         resetInsertOps();
         setMode("normal");

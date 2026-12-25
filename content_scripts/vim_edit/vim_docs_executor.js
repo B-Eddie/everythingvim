@@ -161,6 +161,7 @@
     try {
       const editorEl = findEditorElement();
       if (!editorEl) return;
+      tellDocs();
       // Dispatch real modifier keydowns so Docs honors combos like Shift+Arrow
       const modKeys = [];
       if (finalMods.control) modKeys.push("Control");
@@ -357,51 +358,20 @@
   }
 
   function getSelectedText() {
-    const s = getIframeSelection();
-    return s?.text || "";
+    const at = new GDocsNavigator().caretIndex();
+    if (at.index < 0) return getIframeSelection()?.text || "";
+    return readMirror().text.slice(at.start, at.index);
   }
 
-  // Yank -> system clipboard. Selection lives in the Docs iframe document,
-  // so top-document execCommand alone never copies. Fire-and-forget: Vim
-  // never errors when the clipboard is unavailable.
+  // Yanked text goes to the clipboard too. Not with Docs' own copy command: after that, Docs misses
+  // the next move of the selection.
   function copyToSystemClipboard(text) {
     if (!text) return;
-    // 1) Async Clipboard API — writes the exact yanked text.
-    let clipboardTried = false;
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        clipboardTried = true;
-        navigator.clipboard.writeText(text).catch(() => {
-          try {
-            fallbackSelectionCopy();
-          } catch (_) {}
-        });
-      }
-    } catch (_) {}
-    // 2) Synchronous selection copy on the iframe doc (must run while the
-    // yank selection is still active — callers invoke this before collapse).
-    try {
-      fallbackSelectionCopy();
-    } catch (_) {}
-    if (!clipboardTried) {
-      try {
-        textareaFallbackCopy(text);
-      } catch (_) {}
+      navigator.clipboard.writeText(text).catch(() => textareaFallbackCopy(text));
+    } catch (_) {
+      textareaFallbackCopy(text);
     }
-  }
-  function fallbackSelectionCopy() {
-    try {
-      const iframe = getExecIframe();
-      const idoc = iframe && iframe.contentDocument;
-      if (idoc && typeof idoc.execCommand === "function") {
-        try {
-          idoc.execCommand("copy");
-        } catch (_) {}
-      }
-    } catch (_) {}
-    try {
-      if (typeof document.execCommand === "function") document.execCommand("copy");
-    } catch (_) {}
   }
   function textareaFallbackCopy(text) {
     let ta = null;
@@ -607,12 +577,112 @@
       doc.querySelector(".kix-page") || doc.querySelector("[contenteditable='true']") || doc.body;
   }
 
+  const BLOCK_TAGS = new Set("P DIV LI TABLE TR H1 H2 H3 H4 H5 H6".split(" "));
+  let mirror = null;
+
+  // The document's text, and where each piece of it is in the mirror. In there, a paragraph that
+  // wraps has <br role="presentation"> at the end of each row on the screen, which isn't part of
+  // the text, and some spaces are non-breaking. Kept until the mirror changes.
+  function readMirror() {
+    const doc = getExecIframe()?.contentDocument;
+    if (!doc?.body) return null;
+    if (mirror?.doc === doc && !mirror.stale && !mirror.watcher.takeRecords().length) return mirror;
+    mirror?.watcher.disconnect();
+    const root = findMirrorRoot(doc);
+    const starts = new Map(), ends = new Map(), spots = [];
+    let text = "";
+    const visit = (node, fixed) => {
+      const start = text.length;
+      starts.set(node, start);
+      if (node.nodeType === Node.TEXT_NODE) {
+        text += node.nodeValue;
+        if (text.length > start) spots.push({ node, start, end: text.length, fixed });
+      } else if (node.nodeName === "BR") {
+        if (node.getAttribute("role") !== "presentation") {
+          text += "\n";
+          spots.push({ node, start, end: start });
+        }
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        fixed ||= node.getAttribute("contenteditable") === "false";
+        for (let child = node.firstChild; child; child = child.nextSibling) visit(child, fixed);
+        if (BLOCK_TAGS.has(node.nodeName) && !text.endsWith("\n")) text += "\n";
+      }
+      ends.set(node, text.length);
+    };
+    visit(root, false);
+    const made = { doc, root, starts, ends, spots, text: text.replace(/\u00a0/g, " ") };
+    made.watcher = new MutationObserver(() => made.stale = true);
+    made.watcher.observe(doc.body, { childList: true, subtree: true, characterData: true });
+    return mirror = made;
+  }
+
+  // The place in the mirror for a position in the text. The last character of a wrapped row can't
+  // hold the caret, so before it is the end of the piece in front of it.
+  function mirrorSpot({ root, spots }, index) {
+    let lo = 0, hi = spots.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (spots[mid].end < index) lo = mid + 1;
+      else hi = mid;
+    }
+    let near = null;
+    for (let i = lo; i < spots.length && spots[i].start <= index; i++) {
+      const { node, start, fixed } = spots[i];
+      if (node.nodeType === Node.TEXT_NODE && !fixed) return [node, index - start];
+      near ||= spots[i];
+    }
+    if (!near) return [root, root.childNodes.length];
+    let node = near.node;
+    while (near.fixed && node.parentNode.isContentEditable === false) node = node.parentNode;
+    const at = [...node.parentNode.childNodes].indexOf(node);
+    return [node.parentNode, at + (near.fixed && index > near.start ? 1 : 0)];
+  }
+
+  // Docs has its own cursor. It follows the mirror's selection when the browser reports a change,
+  // some 10 ms after it was made and much later on a busy computer. After Docs has moved the
+  // selection itself it ignores what happens until that report. So every command starts and ends
+  // with docsCaughtUp(), and so does a step that moves the selection after an edit.
+  let watched = null; // The mirror's window, and the selection that was last reported.
+  const selectionNow = (win) => {
+    const s = win.getSelection();
+    return s ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : [];
+  };
+  function docsIsBehind() {
+    const win = getExecIframe()?.contentWindow;
+    if (!win) return false;
+    if (watched?.win !== win) {
+      const w = watched = { win, seen: selectionNow(win), waiting: [] };
+      win.addEventListener("selectionchange", (e) => {
+        if (!e.isTrusted) return;
+        w.seen = selectionNow(win);
+        for (const done of w.waiting.splice(0)) setTimeout(done); // After Docs' own listener.
+      }, true);
+    }
+    return selectionNow(win).some((x, i) => x !== watched.seen[i]);
+  }
+  async function docsCaughtUp() {
+    const end = Date.now() + 500;
+    while (docsIsBehind()) {
+      const left = end - Date.now();
+      if (left <= 0) {
+        watched.seen = selectionNow(watched.win); // No report is coming.
+        return;
+      }
+      await new Promise((resolve) => {
+        watched.waiting.push(resolve);
+        setTimeout(resolve, left);
+      });
+    }
+  }
+  // Before sending a key or an edit right after moving the selection: has Docs look now.
+  function tellDocs() {
+    if (docsIsBehind()) watched.win.document.dispatchEvent(new Event("selectionchange"));
+  }
+
   // Precise scanner over Docs selection using safe peeks
   class GDocsNavigator {
     constructor() {
       this.MAX_SCAN = 2048;
-      this._rootCache = null; // {root,doc,win,at}
-      this._textCache = null; // {text,at,root}
     }
     getSelAndRange() {
       const iframe = getExecIframe();
@@ -625,10 +695,6 @@
       } catch (_e) {
         return { sel: null, range: null };
       }
-    }
-    invalidateCaches() {
-      this._rootCache = null;
-      this._textCache = null;
     }
     isWhitespace(ch) {
       return !ch || /\s/.test(ch);
@@ -648,60 +714,23 @@
 
     // Peeks return a character without changing the final selection
     peekRightCharN(n) {
-      const { sel, range } = this.getSelAndRange();
-      if (!sel || !range) return null;
-      let prevLen = sel.toString().length || 0;
-      let progressed = 0;
-      for (let i = 0; i < n; i++) {
-        sel.modify("extend", "forward", "character");
-        const curLen = sel.toString().length || 0;
-        if (curLen <= prevLen) break;
-        prevLen = curLen;
-        progressed++;
-      }
-      const s = sel.toString();
-      const ch = progressed > 0 ? s.charAt(s.length - 1) : null;
-      sel.removeAllRanges();
-      sel.addRange(range);
-      return ch || null;
+      const at = this.caretIndex(), text = this.extractDocumentText().replace(/\n$/, "");
+      return at.index < 0 ? null : text.slice(at.focus, at.focus + n).at(-1) ?? null;
     }
 
     peekLeftCharN(n) {
-      const { sel, range } = this.getSelAndRange();
-      if (!sel || !range) return null;
-      let prevLen = sel.toString().length || 0;
-      let progressed = 0;
-      for (let i = 0; i < n; i++) {
-        sel.modify("extend", "backward", "character");
-        const curLen = sel.toString().length || 0;
-        if (curLen <= prevLen) break;
-        prevLen = curLen;
-        progressed++;
-      }
-      const s = sel.toString();
-      const ch = progressed > 0 ? s.charAt(0) : null;
-      sel.removeAllRanges();
-      sel.addRange(range);
-      return ch || null;
+      const at = this.caretIndex();
+      if (at.index < 0) return null;
+      return this.extractDocumentText().slice(Math.max(0, at.focus - n), at.focus)[0] ?? null;
     }
 
     moveRightBy(n, withShift) {
-      if (n <= 0) return;
-      const { sel } = this.getSelAndRange();
-      if (!sel) return;
-      const action = withShift ? "extend" : "move";
-      for (let i = 0; i < n; i++) {
-        sel.modify(action, "forward", "character");
-      }
+      const at = this.caretIndex();
+      if (n > 0 && at.index >= 0) this.setCaretIndex(at.focus + n, withShift);
     }
     moveLeftBy(n, withShift) {
-      if (n <= 0) return;
-      const { sel } = this.getSelAndRange();
-      if (!sel) return;
-      const action = withShift ? "extend" : "move";
-      for (let i = 0; i < n; i++) {
-        sel.modify(action, "backward", "character");
-      }
+      const at = this.caretIndex();
+      if (n > 0 && at.index >= 0) this.setCaretIndex(at.focus - n, withShift);
     }
 
     // ---- word/WORD ----
@@ -1278,161 +1307,41 @@
       return false;
     }
 
-    // Compute absolute caret index from document start using DOM traversal.
-    // Based on Google Docs extractor approach - builds offset map and computes position.
+    // Where the selection is in the text. "index" is where it ends.
     caretIndex() {
       const { sel, range } = this.getSelAndRange();
-      if (!sel || !range) return { index: -1, min: 0, max: 0 };
-      const iframe = document.querySelector(".docs-texteventtarget-iframe");
-      if (!iframe) return { index: -1, min: 0, max: 0 };
-
-      // Find editor root - use the page canvas which excludes headers/footers
-      const editorDoc = iframe.contentDocument;
-      if (!editorDoc) return { index: -1, min: 0, max: 0 };
-
-      // The kix-page-paginated contains only the actual document content (no headers/footers)
-      // If that fails, try kix-paginateddocumentplugin which wraps the pages
-      const editorRoot = findMirrorRoot(editorDoc);
-      if (!editorRoot) return { index: -1, min: 0, max: 0 };
-
-      // Build offset map by walking DOM tree
-      const nodeStartOffsets = new Map();
-      const nodeEndOffsets = new Map();
-      const blockLevelTags = new Set([
-        "P",
-        "DIV",
-        "LI",
-        "TABLE",
-        "TR",
-        "H1",
-        "H2",
-        "H3",
-        "H4",
-        "H5",
-        "H6",
-      ]);
-      let text = "";
-
-      const visit = (node) => {
-        const startOffset = text.length;
-        nodeStartOffsets.set(node, startOffset);
-
-        if (node.nodeType === Node.TEXT_NODE) {
-          text += node.nodeValue || "";
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-          if (node.tagName === "BR") {
-            text += "\n";
-          } else {
-            for (let child = node.firstChild; child; child = child.nextSibling) {
-              visit(child);
-            }
-            if (blockLevelTags.has(node.tagName) && !text.endsWith("\n")) {
-              text += "\n";
-            }
-          }
+      const map = sel && readMirror();
+      if (!map) return { index: -1, min: 0, max: 0 };
+      const { starts, ends, text } = map;
+      const offset = (node, at) => {
+        while (node && !starts.has(node)) {
+          const parent = node.parentNode;
+          at = parent ? [...parent.childNodes].indexOf(node) : 0;
+          node = parent;
         }
-        nodeEndOffsets.set(node, text.length);
+        if (!node) return 0;
+        if (node.nodeType === Node.TEXT_NODE) return starts.get(node) + at;
+        return at > 0 ? ends.get(node.childNodes[at - 1]) ?? ends.get(node) : starts.get(node);
       };
-
-      visit(editorRoot);
-
-      // Compute offset from range
-      const computeOffset = (container, offset) => {
-        if (!container) return 0;
-        const base = nodeStartOffsets.get(container);
-        if (base == null) {
-          const parent = container.parentNode;
-          const index = Array.prototype.indexOf.call(parent?.childNodes || [], container);
-          return computeOffset(parent, index < 0 ? 0 : index);
-        }
-        if (container.nodeType === Node.TEXT_NODE) {
-          const textLength = (container.nodeValue || "").length;
-          return base + Math.min(offset, textLength);
-        }
-        let acc = base;
-        const children = container.childNodes;
-        const limit = Math.min(offset, children.length);
-        for (let i = 0; i < limit; i++) {
-          const child = children[i];
-          const childEnd = nodeEndOffsets.get(child);
-          if (childEnd != null) acc = childEnd;
-        }
-        return acc;
-      };
-
-      const caretOffset = range.collapsed
-        ? computeOffset(range.startContainer, range.startOffset)
-        : computeOffset(range.endContainer, range.endOffset);
-
       return {
-        index: caretOffset,
-        start: computeOffset(range.startContainer, range.startOffset),
-        anchor: computeOffset(sel.anchorNode, sel.anchorOffset),
-        focus: computeOffset(sel.focusNode, sel.focusOffset),
+        index: offset(range.endContainer, range.endOffset),
+        start: offset(range.startContainer, range.startOffset),
+        anchor: offset(sel.anchorNode, sel.anchorOffset),
+        focus: offset(sel.focusNode, sel.focusOffset),
         min: 0,
         max: Math.max(0, text.length - 1),
       };
     }
 
-    // Return editor root inside the event-target iframe (cached 2s)
     getEditorRoot() {
-      const now = Date.now();
-      if (
-        this._rootCache && this._rootCache.root && this._rootCache.root.isConnected &&
-        (now - this._rootCache.at) < 2000
-      ) {
-        return this._rootCache;
-      }
-      const iframe = getExecIframe();
-      if (!iframe) return { root: null, doc: null, win: null };
-      const editorDoc = iframe.contentDocument;
-      if (!editorDoc) return { root: null, doc: null, win: null };
-      const editorRoot = findMirrorRoot(editorDoc);
-      this._rootCache = { root: editorRoot, doc: editorDoc, win: iframe.contentWindow, at: now };
-      return this._rootCache;
+      const map = readMirror();
+      return map ? { root: map.root, doc: map.doc } : { root: null, doc: null };
     }
 
     extractDocumentText() {
-      const now = Date.now();
-      const { root } = this.getEditorRoot();
-      if (!root) return "";
-      if (this._textCache && this._textCache.root === root && (now - this._textCache.at) < 300) {
-        return this._textCache.text;
-      }
-      const blockLevelTags = new Set([
-        "P",
-        "DIV",
-        "LI",
-        "TABLE",
-        "TR",
-        "H1",
-        "H2",
-        "H3",
-        "H4",
-        "H5",
-        "H6",
-      ]);
-      const parts = [];
-      const visit = (node) => {
-        if (node.nodeType === Node.TEXT_NODE) {
-          if (node.nodeValue) parts.push(node.nodeValue);
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-          if (node.tagName === "BR") parts.push("\n");
-          else {
-            for (let child = node.firstChild; child; child = child.nextSibling) visit(child);
-            if (blockLevelTags.has(node.tagName)) {
-              // Avoid trailing '\n' check on huge joined string: track last part.
-              const last = parts.length ? parts[parts.length - 1] : "";
-              if (!last || !last.endsWith("\n")) parts.push("\n");
-            }
-          }
-        }
-      };
-      visit(root);
-      const text = parts.join("");
-      this._textCache = { text, at: now, root };
-      return text;
+      return readMirror()?.text || "";
     }
+
     // Compute a path of child indices from editor root to the selection focus node, with its offset
     getFocusPathAndOffset() {
       const { sel } = this.getSelAndRange();
@@ -1499,96 +1408,15 @@
       }
     }
 
-    // Set caret (or extend selection if withShift) to absolute index using the same DOM traversal mapping.
-    // Falls back to no-op if mapping cannot be built.
-    setCaretIndex(absIndex, withShift = false) {
-      const { sel, range } = this.getSelAndRange();
-      if (!sel) return false;
-      const iframe = document.querySelector(".docs-texteventtarget-iframe");
-      if (!iframe) return false;
-      const editorDoc = iframe.contentDocument;
-      if (!editorDoc) return false;
-
-      const editorRoot = findMirrorRoot(editorDoc);
-      if (!editorRoot) return false;
-
-      const nodeStartOffsets = new Map();
-      const nodeEndOffsets = new Map();
-      const blockLevelTags = new Set([
-        "P",
-        "DIV",
-        "LI",
-        "TABLE",
-        "TR",
-        "H1",
-        "H2",
-        "H3",
-        "H4",
-        "H5",
-        "H6",
-      ]);
-      let text = "";
-      const visit = (node) => {
-        const startOffset = text.length;
-        nodeStartOffsets.set(node, startOffset);
-        if (node.nodeType === Node.TEXT_NODE) {
-          text += node.nodeValue || "";
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-          if (node.tagName === "BR") text += "\n";
-          else {
-            for (let child = node.firstChild; child; child = child.nextSibling) visit(child);
-            if (blockLevelTags.has(node.tagName) && !text.endsWith("\n")) text += "\n";
-          }
-        }
-        nodeEndOffsets.set(node, text.length);
-      };
-      visit(editorRoot);
-
-      const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
-      const target = clamp(absIndex, 0, Math.max(0, text.length));
-
-      // Locate the deepest node and offset corresponding to target
-      const locate = (node, targetAbs) => {
-        const start = nodeStartOffsets.get(node) || 0;
-        if (node.nodeType === Node.TEXT_NODE) {
-          const len = (node.nodeValue || "").length;
-          const off = clamp(targetAbs - start, 0, len);
-          return { container: node, offset: off };
-        }
-        const children = node.childNodes || [];
-        // If no children, place by child index on element
-        if (!children.length) {
-          const off = 0;
-          return { container: node, offset: off };
-        }
-        // Find child whose range contains targetAbs; otherwise place after last child
-        for (let i = 0; i < children.length; i++) {
-          const c = children[i];
-          const cs = nodeStartOffsets.get(c);
-          const ce = nodeEndOffsets.get(c);
-          if (cs == null || ce == null) continue;
-          if (targetAbs < ce) {
-            return locate(c, targetAbs);
-          }
-        }
-        // Place at end of this element if beyond last child mapping
-        return { container: node, offset: children.length };
-      };
-
+    // Puts the caret at a position in the text, or moves the selection's end there.
+    setCaretIndex(index, withShift = false) {
+      const { sel } = this.getSelAndRange();
+      const map = sel && readMirror();
+      if (!map) return false;
       try {
-        const spot = locate(editorRoot, target);
-        const newRange = editorDoc.createRange();
-        if (withShift) {
-          // Extend current selection's anchor to new focus
-          sel.removeAllRanges();
-          sel.addRange(range);
-          sel.extend(spot.container, spot.offset);
-        } else {
-          newRange.setStart(spot.container, spot.offset);
-          newRange.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(newRange);
-        }
+        const spot = mirrorSpot(map, Math.max(0, Math.min(index, map.text.length)));
+        if (withShift) sel.extend(...spot);
+        else sel.collapse(...spot);
         return true;
       } catch (_) {
         return false;
@@ -1606,82 +1434,20 @@
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  // waitForDocsResponse: resolves when Google Docs reacts to a synthetic
-  // keystroke / menu click, by listening for the next selectionchange event in
-  // the editor iframe OR the next DOM mutation in the editor surface, whichever
-  // comes first. Falls back to a timeout so callers never hang.
-  //   timeoutMs: maximum time to wait (ms). Default 60ms covers most arrow/text ops.
-  //   observeMutations: whether to also resolve on DOM mutations (default true).
-  function waitForDocsResponse(opts = {}) {
-    const timeoutMs = (typeof opts.timeoutMs === "number") ? opts.timeoutMs : 60;
-    const observeMutations = opts.observeMutations !== false;
-    return new Promise((resolve) => {
-      let done = false;
-      let timer = null;
-      let mo = null;
-      let mo2 = null;
-      let selDoc = null;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        try {
-          if (selDoc) selDoc.removeEventListener("selectionchange", finish);
-        } catch (_) {}
-        try {
-          if (mo) mo.disconnect();
-        } catch (_) {}
-        try {
-          if (mo2) mo2.disconnect();
-        } catch (_) {}
-        mo = null;
-        mo2 = null;
-        selDoc = null;
-        try {
-          if (timer) clearTimeout(timer);
-        } catch (_) {}
-        resolve();
-      };
-      try {
-        const iframe = getExecIframe();
-        const idoc = iframe && iframe.contentDocument;
-        if (idoc) {
-          selDoc = idoc;
-          try {
-            idoc.addEventListener("selectionchange", finish, { once: true });
-          } catch (_) {
-            try {
-              idoc.addEventListener("selectionchange", finish);
-            } catch (_) {}
-          }
-          if (observeMutations) {
-            const target = (_execEditElDoc === idoc && _execEditEl && _execEditEl.isConnected)
-              ? _execEditEl
-              : (idoc.querySelector('[contenteditable="true"]') || idoc.body);
-            if (target) {
-              mo = new MutationObserver(finish);
-              // characterData:false + subtree depth limited by target choice;
-              // selectionchange already catches caret moves.
-              mo.observe(target, { childList: true, subtree: true, characterData: false });
-            }
-          }
-        }
-        // Also observe the visible Docs surface for content mutations (Docs renders
-        // text into the main document, not the input iframe).
-        if (observeMutations) {
-          const editorSurface = getDocsScrollContainer() || document.body;
-          if (editorSurface) {
-            mo2 = new MutationObserver(finish);
-            mo2.observe(editorSurface, { childList: true, subtree: false, characterData: false });
-          }
-        }
-      } catch (_) {}
-      timer = setTimeout(finish, timeoutMs);
-    });
-  }
-
-  // Convenience: longer wait for menu-driven actions (undo/redo via menu click).
-  function waitForDocsResponseLong() {
-    return waitForDocsResponse({ timeoutMs: 200 });
+  // For the menu: resolves when Docs has done something, or after 200 ms.
+  async function waitForDocsMenu() {
+    const root = readMirror()?.root;
+    if (root) {
+      await new Promise((resolve) => {
+        const watcher = new MutationObserver(() => {
+          watcher.disconnect();
+          resolve();
+        });
+        watcher.observe(root, { childList: true, subtree: true, characterData: true });
+        setTimeout(() => (watcher.disconnect(), resolve()), 200);
+      });
+    }
+    await docsCaughtUp();
   }
 
   class MotionExecutor {
@@ -1715,8 +1481,35 @@
     }
 
     async exec(result) {
-      focusEditor();
       if (!result || !result.kind) return;
+      focusEditor();
+      if (docsIsBehind()) await docsCaughtUp();
+      await this.run(result);
+      await docsCaughtUp();
+      this.placeCursor();
+      await docsCaughtUp();
+    }
+
+    // Puts the cursor where Vim would after a command that ended in normal mode.
+    placeCursor() {
+      const did = this._operated;
+      this._operated = null;
+      if (this.modeAPI.getMode() !== "normal") return;
+      const core = this.core(), at = this.nav.caretIndex();
+      if (!core) return;
+      const { T } = core;
+      let to = core.p;
+      if (did && /^(yank|.*case)$/.test(did.op)) to = did.at;
+      else if (did && did.op !== "change" && did.line) to = T.bol(Math.min(did.a, T.n));
+      to = T.clamp(Math.min(to, T.n));
+      if (to !== at.index || at.start !== at.index) this.nav.setCaretIndex(to, false);
+    }
+
+    caughtUp() {
+      return docsCaughtUp();
+    }
+
+    async run(result) {
       if (this.modeAPI.isVisual() && result.command?.id !== "visual_reselect") {
         const mode = this.modeAPI.getMode();
         // Motions move the end of the selection, so only commands and operators end it.
@@ -1788,13 +1581,15 @@
     // finishInsert: called on ESC. ops is an array of {type:'text',value} or {type:'bs',count}.
     // For backwards compat, accepts a plain string and converts to a single text op.
     async finishInsert(ops) {
+      await docsCaughtUp();
       await this.recordInsert(ops);
+      await docsCaughtUp();
       // Leaving insert mode puts the cursor on the character before it.
-      this.nav.invalidateCaches();
       const core = this.core();
       if (!core) return;
       const { T, p } = core;
       if (p > T.ls(p)) this.nav.setCaretIndex(T.prev(p), false);
+      await docsCaughtUp();
     }
 
     // A key that was pressed while Docs was busy, now that insert mode is on.
@@ -1960,7 +1755,7 @@
         default:
           break;
       }
-      if (needsWait) await waitForDocsResponse();
+      if (needsWait) await docsCaughtUp();
     }
 
     // Apply ops in sequence: text inserts via insertReplacementText, bs sends backspace keystrokes.
@@ -1969,16 +1764,16 @@
       for (const op of ops) {
         if (op.type === "text" && op.value) {
           this.insertReplacementText(op.value);
-          await waitForDocsResponse();
+          await docsCaughtUp();
         } else if (op.type === "bs" && op.count > 0) {
           for (let i = 0; i < op.count; i++) Adapter.backspace({});
-          await waitForDocsResponse();
+          await docsCaughtUp();
         } else if (op.type === "delete_word") {
           this.deleteWordBackwardSync();
-          await waitForDocsResponse();
+          await docsCaughtUp();
         } else if (op.type === "dedent") {
           sendKeyEvent("tab", { shift: true });
-          await waitForDocsResponse();
+          await docsCaughtUp();
         }
       }
     }
@@ -2008,14 +1803,14 @@
         if (op.type === "text" && op.value) {
           for (const ch of op.value) {
             Adapter.right({ shift: true });
-            await waitForDocsResponse();
+            await docsCaughtUp();
             this.insertReplacementText(ch);
-            await waitForDocsResponse();
+            await docsCaughtUp();
           }
         } else if (op.type === "bs" && op.count > 0) {
           for (let i = 0; i < op.count; i++) {
             Adapter.left({});
-            await waitForDocsResponse();
+            await docsCaughtUp();
           }
         }
       }
@@ -2028,25 +1823,25 @@
         case "substitute_char": {
           const n = c.entryCount || 1;
           repeat(n, () => Adapter.right({ shift: true }));
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.insertReplacementText("");
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         case "substitute_line": {
           const again = { operator: "change", count: c.entryCount || 1 };
           if (this.selectForOperator(again) === null) this.selectWholeLines(again.count);
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.insertReplacementText("");
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         case "change_to_eol": {
           this.selectToEol("change", c.entryCount || 1);
           this._lastSelType = "char";
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("change", reg);
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         case "change_operator_motion": {
@@ -2055,18 +1850,18 @@
           if (this.selectForOperator(again) === null) {
             this.selectByMotion(c.motion, c.entryCount || 1);
           }
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("change", reg);
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         case "change_operator_self": {
           const again = { operator: "change", count: c.entryCount || 1 };
           if (this.selectForOperator(again) === null) this.selectWholeLines(again.count);
           this._lastSelType = "line";
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("change", reg);
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         case "change_operator_textobj": {
@@ -2078,9 +1873,9 @@
             (c.textobj.type === "paragraph_inner" || c.textobj.type === "paragraph_around")
               ? "line"
               : "char";
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("change", reg);
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         default:
@@ -2413,7 +2208,6 @@
     // The engine that ordinary fields use, on a copy of the document's text. It works out where
     // things are, and Docs does the editing. Null when the text can't be read.
     core(visual = false) {
-      this.nav.invalidateCaches(); // What was typed a moment ago has to count.
       const text = this.nav.extractDocumentText().replace(/\n$/, "");
       const at = this.nav.caretIndex();
       if (!text || !at || at.index < 0 || !this.nav.getFocusPathAndOffset()) return null;
@@ -2556,7 +2350,12 @@
       const core = this.core();
       if (!core) return null;
       let range = null;
-      core.operate = (_op, a, b, line) => (range = { a, b, line }, core.p);
+      core.operate = (op, a, b, line, _reg, opts) => {
+        if (line) a = core.T.ls(a);
+        range = { a, b, line };
+        this._operated = { op, a, line, at: opts?.at ?? a };
+        return core.p;
+      };
       core.commit = core.commitOp = () => {};
       const r = { ...result, count: result.count || 1 };
       if (r.motion) core.operatorMotion(r);
@@ -2583,6 +2382,8 @@
       focusEditor();
       const selected = getSelectedText();
       const exact = this._lastSelText;
+      const start = this.nav.caretIndex().start;
+      this._operated ||= { op, a: start, at: start, line: this._lastSelType === "line" };
       this._lastSelText = null;
       const setReg = (name, text, type) => {
         const r = (name && typeof name === "string") ? name : '"';
@@ -2613,16 +2414,8 @@
           } else {
             // No selection (e.g. count consumed elsewhere): nothing to copy.
           }
-          // System clipboard copy (fire-and-forget) BEFORE collapsing the
-          // selection — execCommand fallback needs the selection active.
-          try {
-            copyToSystemClipboard(clipboardText || selected || "");
-          } catch (_) {}
-          {
-            const { sel } = this.nav.getSelAndRange();
-            if (sel && sel.collapseToEnd) sel.collapseToEnd();
-          }
-          return;
+          copyToSystemClipboard(clipboardText || selected || "");
+          return; // placeCursor() drops the selection.
         }
         case "change":
           if (selected && selected.length) {
@@ -2726,8 +2519,9 @@
       }
       if (found === null) this.selectByMotion(motion, times);
       // Wait for Docs to apply the selection (selectionchange + mutation observers).
-      await waitForDocsResponse();
+      await docsCaughtUp();
       this.applyOperator(operator, result.register);
+      await docsCaughtUp();
     }
 
     async execOperatorSelf(result) {
@@ -2746,12 +2540,9 @@
       } else {
         this.setLastChange({ type: "operator_self", operator, count, register: result.register });
       }
-      await waitForDocsResponse();
+      await docsCaughtUp();
       this.applyOperator(operator, result.register);
-      if (operator === "delete" || operator === "yank") {
-        // Let Docs finish the deletion/yank before the next keystroke
-        await waitForDocsResponse();
-      }
+      await docsCaughtUp();
     }
 
     async execOperatorTextObj(result) {
@@ -2787,8 +2578,9 @@
         });
       }
       // Wait for selection extension to settle before applying.
-      await waitForDocsResponse();
+      await docsCaughtUp();
       this.applyOperator(operator, result.register);
+      await docsCaughtUp();
     }
 
     selectTextObject(textobj) {
@@ -3500,14 +3292,14 @@
         case "open_below":
           this.startInsert("open_below", count);
           if (!this.placeForInsert(id)) Adapter.end({});
-          await waitForDocsResponse();
+          await docsCaughtUp();
           repeat(count, () => sendKeyEvent("enter", {}));
           this.modeAPI.setMode("insert");
           return;
         case "open_above": {
           this.startInsert("open_above", count);
           const placed = this.placeForInsert(id);
-          await waitForDocsResponse();
+          await docsCaughtUp();
           for (let i = 0; i < (count || 1); i++) {
             if (!placed || i) Adapter.home({});
             sendKeyEvent("enter", {});
@@ -3530,7 +3322,7 @@
           return;
         case "insert_delete_word": {
           this.deleteWordBackwardSync();
-          await waitForDocsResponse();
+          await docsCaughtUp();
           return;
         }
         case "insert_line_break":
@@ -3604,7 +3396,7 @@
           const r = { operator: "change", motion: { id: "right" }, count };
           const found = this.selectForOperator(r);
           if (found === null) repeat(count, () => Adapter.right({ shift: true }));
-          await waitForDocsResponse();
+          await docsCaughtUp();
           if (found === null) this.insertReplacementText("");
           else this.applyOperator("change", result.register);
           this.modeAPI.setMode("insert");
@@ -3629,7 +3421,7 @@
           if (this.selectForOperator({ operator: "change", count }) === null) {
             this.selectWholeLines(count);
           }
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("change", result.register);
           return;
         }
@@ -3641,20 +3433,20 @@
             register: result.register,
           });
           if (this.selectToEol("change", count) === false) return;
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("change", result.register);
           return;
         }
         case "delete_to_eol": {
           if (this.selectToEol("delete", count) === false) return;
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("delete", result.register);
           this.setLastChange({ type: "command", id: "delete_to_eol", count });
           return;
         }
         case "yank_to_eol": {
           if (this.selectToEol("yank", count) === false) return;
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("yank", result.register);
           return;
         }
@@ -3669,7 +3461,7 @@
             repeat(count, () => id === "delete_char" ? Adapter.delete({}) : Adapter.backspace({}));
             return;
           }
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("delete", result.register);
           return;
         }
@@ -3685,18 +3477,19 @@
           if (found === false) return;
           if (found) {
             const end = this.nav.caretIndex().index;
-            await waitForDocsResponse();
+            await docsCaughtUp();
             this.applyOperator("toggle_case", result.register);
-            await waitForDocsResponse();
+            await docsCaughtUp();
             this.nav.setCaretIndex(this.core().T.clamp(end), false);
+            this._operated = null;
             return;
           }
           repeat(count, () => Adapter.right({ shift: true }));
           // Wait for selection extension to settle before toggling case.
-          await waitForDocsResponse();
+          await docsCaughtUp();
           this.applyOperator("toggle_case", result.register);
           // Wait for the case change to apply, then return caret.
-          await waitForDocsResponse();
+          await docsCaughtUp();
           Adapter.left({});
           return;
         }
@@ -3767,12 +3560,12 @@
 
         // Number increment/decrement
         case "increment": {
-          this.incDecNumber(count);
+          await this.incDecNumber(count);
           this.setLastChange({ type: "command", id: "increment", count });
           return;
         }
         case "decrement": {
-          this.incDecNumber(-count);
+          await this.incDecNumber(-count);
           this.setLastChange({ type: "command", id: "decrement", count });
           return;
         }
@@ -3783,28 +3576,22 @@
             clickMenu(MENU_ITEMS.undo);
           }
           // Wait for the Docs undo to apply, then deselect any restored selection.
-          await waitForDocsResponseLong();
-          Adapter.left({});
-          await waitForDocsResponse();
-          Adapter.right({});
+          await waitForDocsMenu();
+          this.dropSelection();
           return;
         }
         case "undo_line": {
           clickMenu(MENU_ITEMS.undo);
-          await waitForDocsResponseLong();
-          Adapter.left({});
-          await waitForDocsResponse();
-          Adapter.right({});
+          await waitForDocsMenu();
+          this.dropSelection();
           return;
         }
         case "redo": {
           for (let i = 0; i < count; i++) {
             clickMenu(MENU_ITEMS.redo);
           }
-          await waitForDocsResponseLong();
-          Adapter.left({});
-          await waitForDocsResponse();
-          Adapter.right({});
+          await waitForDocsMenu();
+          this.dropSelection();
           return;
         }
         case "repeat": {
@@ -4046,8 +3833,7 @@
           const currentMode = this.modeAPI.getMode();
           this._lastSelType = (currentMode === "visualLine") ? "line" : "char";
           this.applyOperator("toggle_case", result.register);
-          // Stay in visual mode to allow repeated toggling
-          this.modeAPI.setMode(currentMode);
+          this.modeAPI.setMode("normal");
           this.setLastChange({ type: "command", id: "visual_toggle_case", count: 1 });
           return;
         }
@@ -4164,6 +3950,12 @@
       }
     }
 
+    // Puts the cursor where the selection starts.
+    dropSelection() {
+      const core = this.core(), at = this.nav.caretIndex();
+      if (core) this.nav.setCaretIndex(core.T.clamp(Math.min(at.start, core.T.n)), false);
+    }
+
     // Rewrites the selected text and goes back to normal mode.
     replaceVisual(change) {
       const text = getSelectedText();
@@ -4267,7 +4059,7 @@
         const payload = times > 1 ? textVal.repeat(times) : textVal;
         this.insertReplacementText(payload);
         if (cursorStay) {
-          await waitForDocsResponse();
+          await docsCaughtUp();
           const len = payload.length;
           if (len > 0) nav.moveLeftBy(len, false);
         }
@@ -4283,7 +4075,7 @@
       }
       const repeated = times > 1 ? unit.repeat(times) : unit;
       try {
-        const text = nav.extractDocumentText();
+        const text = nav.extractDocumentText().replace(/\n$/, "");
         const ci = nav.caretIndex();
         if (text != null && ci && typeof ci.index === "number" && ci.index >= 0) {
           const lines = text.split("\n");
@@ -4310,19 +4102,20 @@
             // insIdx == text.length, payload currently starts without leading newline
             // insert a leading newline before the repeated block
             nav.setCaretIndex(insIdx, false);
-            this.insertReplacementText("\n" + repeated);
+            this.insertReplacementText("\n" + repeated.slice(0, -1));
+            insIdx++;
           } else {
             nav.setCaretIndex(insIdx, false);
             this.insertReplacementText(repeated);
           }
           if (cursorStay) {
-            await waitForDocsResponse();
+            await docsCaughtUp();
             try {
               nav.setCaretIndex(insIdx, false);
             } catch (_) {}
           } else {
             // Vim: after linewise p/P cursor lands on first non-blank of the first pasted line.
-            await waitForDocsResponse();
+            await docsCaughtUp();
             try {
               nav.setCaretIndex(insIdx, false);
               const d = nav.firstNonBlankForwardDelta();
@@ -4343,7 +4136,7 @@
         this.insertReplacementText(payload);
       }
       if (cursorStay) {
-        await waitForDocsResponse();
+        await docsCaughtUp();
         const lines = repeated.split("\n").length - 1;
         if (lines > 0) { for (let i = 0; i < lines; i++) Adapter.up({}); }
       }
@@ -4417,6 +4210,7 @@
       }
       try {
         target.focus();
+        tellDocs();
         this.pushChangePosition();
         const dt = new DataTransfer();
         dt.setData("text/plain", replacement);
@@ -4486,7 +4280,6 @@
     // document isn't what it should be.
     async applyEdits(edits) {
       const read = () => {
-        this.nav.invalidateCaches();
         return this.nav.extractDocumentText().replace(/\n$/, "");
       };
       let text = read();
@@ -4494,9 +4287,10 @@
         const want = text.slice(0, a) + str + text.slice(b);
         this.nav.setCaretIndex(a, false);
         if (b > a) this.nav.setCaretIndex(b, true);
-        await waitForDocsResponse();
+        await docsCaughtUp();
         this.insertReplacementText(str);
         for (let i = 0; i < 50 && read() !== want; i++) await sleep(10);
+        await docsCaughtUp();
         text = read();
         if (text !== want) {
           this._vimMsg("Stopped: Google Docs didn't apply the change. Undo with u", true);
@@ -4633,8 +4427,9 @@
       this.nav.setCaretIndex(Math.min(core.p, at), false);
       this.nav.setCaretIndex(Math.max(core.p, at), true);
       this._lastSelType = "char";
-      await waitForDocsResponse();
+      await docsCaughtUp();
       this.applyOperator(operator, register);
+      await docsCaughtUp();
     }
 
     stub(_name) {}

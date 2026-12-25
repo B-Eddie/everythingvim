@@ -1,47 +1,174 @@
-// A stand-in for Google Docs: a page at a docs.google.com address with the same hidden, editable
-// mirror of the text (what Docs provides when Braille support is on) that answers the same keys.
+// A stand-in for Google Docs: a page at a docs.google.com address that behaves as the real one did
+// when measured in December 2026 with Braille support on. The document is a model, and the hidden
+// editable mirror is drawn from it:
+// - Docs has its own cursor, which follows the mirror's selection only on "selectionchange", and
+//   not when that comes right after another one or after Docs moved the selection itself.
+// - Every row of a wrapped paragraph ends with its last character and a <br role="presentation">
+//   in an uneditable span, and spaces at a paragraph's ends are non-breaking.
+// - Edits show up in the mirror at once.
 // It checks our logic. It can't prove that Docs itself hasn't changed.
 import { launch, serve, type } from "./harness.mjs";
 
+function standIn() {
+  const ROW = 90;
+  const f = document.querySelector("iframe"), d = f.contentDocument;
+  d.open();
+  d.write(
+    "<!doctype html><body><div role=textbox contenteditable=true style='outline:0'></div>",
+  );
+  d.close();
+  const box = d.querySelector("[role=textbox]"), sel = d.getSelection();
+  let chars = [], anchor = 0, focus = 0; // chars: { ch, tag }
+  const text = () => chars.map((c) => c.ch).join("");
+  const make = (tag, parent, attrs = {}) => {
+    const el = d.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return parent.appendChild(el);
+  };
+  let spots = []; // [position, node, offset] for the start of each piece
+  function draw() {
+    box.textContent = "";
+    spots = [];
+    let at = 0;
+    for (const line of text().split("\n")) {
+      const p = make("p", box, { dir: "ltr" });
+      if (!line) {
+        spots.push([at, make("span", p), 0]) && make("br", p.firstChild);
+      }
+      for (let n = 0; n < line.length;) {
+        const rowEnd = (Math.floor(n / ROW) + 1) * ROW - 1;
+        const wrap = n === rowEnd && n < line.length - 1;
+        let end = n + 1;
+        const tag = chars[at + n].tag;
+        while (
+          !wrap && end < line.length && end !== rowEnd &&
+          chars[at + end].tag === tag
+        ) end++;
+        let piece = line.slice(n, end);
+        if (n === 0) {
+          piece = piece.replace(/^ +/, (x) => "\u00a0".repeat(x.length));
+        }
+        if (end === line.length) {
+          piece = piece.replace(/ +$/, (x) => "\u00a0".repeat(x.length));
+        }
+        const span = make("span", tag ? make(tag, p) : p, {
+          style: "white-space:pre",
+        });
+        if (wrap) {
+          const fixed = make("span", span, { contenteditable: "false" });
+          fixed.append(piece);
+          make("br", fixed, { role: "presentation" });
+        } else {
+          span.append(piece);
+          spots.push([at + n, span.firstChild, end - n]);
+        }
+        n = end;
+      }
+      at += line.length + 1;
+    }
+    const find = (i) => {
+      const s = spots.find(([a, , len]) => a <= i && i <= a + len) || spots[0];
+      return [s[1], i - s[0]];
+    };
+    sel.setBaseAndExtent(...find(anchor), ...find(focus));
+    deaf = true;
+  }
+  // The position of a place in the mirror, worked out without the extension's help.
+  function where(node, offset) {
+    const r = d.createRange();
+    r.setStart(box, 0);
+    r.setEnd(node, offset);
+    const ps = [...box.children];
+    const p = ps.findIndex((x) => x.contains(node));
+    if (p < 0) return offset ? chars.length : 0;
+    const before = ps.slice(0, p).reduce(
+      (n, x) => n + x.textContent.length + 1,
+      0,
+    );
+    r.setStart(ps[p], 0);
+    return before + r.toString().length;
+  }
+  // After it has looked at the selection or set it, Docs ignores everything until the browser's
+  // own report, which it takes for an echo.
+  let deaf = false;
+  d.addEventListener("selectionchange", (e) => {
+    const skip = deaf;
+    deaf = e.isTrusted ? false : true;
+    if (skip || !sel.rangeCount) return;
+    anchor = where(sel.anchorNode, sel.anchorOffset);
+    focus = where(sel.focusNode, sel.focusOffset);
+  });
+  function put(str) {
+    const a = Math.min(anchor, focus), b = Math.max(anchor, focus);
+    const tag = chars[a]?.tag && chars[a - 1]?.tag === chars[a].tag ? chars[a].tag : undefined;
+    chars.splice(a, b - a, ...[...str].map((ch) => ({ ch, tag })));
+    anchor = focus = a + str.length;
+    draw();
+  }
+  function erase(by) {
+    if (anchor === focus) {
+      focus = Math.max(0, Math.min(chars.length, focus + by));
+    }
+    put("");
+  }
+  function key(code, e) {
+    const t = text(),
+      rowStart = () => {
+        const ls = t.lastIndexOf("\n", focus - 1) + 1;
+        return ls + Math.floor((focus - ls) / ROW) * ROW;
+      };
+    const rowEnd = () => {
+      const le = (t + "\n").indexOf("\n", focus);
+      return Math.min(le, rowStart() + ROW - 1);
+    };
+    const go = (to) => {
+      focus = Math.max(0, Math.min(chars.length, to));
+      if (!e.shiftKey) anchor = focus;
+      draw();
+    };
+    if (code === 37) go(e.metaKey ? rowStart() : focus - 1);
+    else if (code === 39) go(e.metaKey ? rowEnd() : focus + 1);
+    else if (code === 38) go(e.metaKey ? 0 : rowStart() - 1);
+    else if (code === 40) go(e.metaKey ? chars.length : rowEnd() + 1);
+    else if (code === 36) go(rowStart());
+    else if (code === 35) go(rowEnd());
+    else if (code === 46) erase(1);
+    else if (code === 8) erase(-1);
+    else if (code === 13) put("\n");
+    else if (code === 32) put(" ");
+    else return false;
+    return true;
+  }
+  d.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented) return;
+    if (key(e.keyCode, e)) e.preventDefault();
+    else if (e.isTrusted && e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      put(e.key);
+    }
+  });
+  box.addEventListener("beforeinput", (e) => {
+    e.preventDefault();
+    if (e.inputType === "insertReplacementText") {
+      put(e.dataTransfer?.getData("text/plain") ?? "");
+    }
+  });
+  window.setDoc = (t, pos, tagged = []) => {
+    chars = [...t].map((ch, i) => ({
+      ch,
+      tag: tagged.find(([a, b]) => a <= i && i < b)?.[2],
+    }));
+    anchor = focus = pos || 0;
+    box.focus();
+    draw();
+  };
+  window.getDoc = text;
+  window.getTags = () => chars.map((c) => c.tag ? c.tag + c.ch : c.ch).join("");
+}
 const page = `<!doctype html><title>Doc - Google Docs</title><body>
 <div class="docs-titlebar">Doc</div><div class="kix-appview-editor" style="height:400px;overflow:auto"><canvas></canvas></div>
 <iframe class="docs-texteventtarget-iframe" style="width:600px;height:200px"></iframe>
-<script>
-const f = document.querySelector("iframe"), d = f.contentDocument;
-d.open(); d.write("<!doctype html><body><div role=textbox contenteditable=true class=kix-page-paginated style='white-space:pre-wrap;outline:0'></div>"); d.close();
-const box = d.querySelector("[role=textbox]");
-window.setDoc = (text, pos) => {
-  box.innerHTML = "";
-  for (const line of text.split("\\n")) { const p = d.createElement("p"); p.style.margin = 0; if (line) p.textContent = line; else p.append(d.createElement("br")); box.append(p); }
-  box.focus();
-  let node = box.firstChild, n = pos || 0;
-  while (n > (node.textContent.length)) { n -= node.textContent.length + 1; node = node.nextSibling; }
-  d.getSelection().collapse(node.firstChild, n);
-};
-window.setHTML = (h) => { box.innerHTML = h; box.focus(); d.getSelection().collapse(box.querySelector("p").firstChild, 0); };
-window.getHTML = () => box.innerHTML;
-window.getDoc = () => [...box.children].map((p) => p.innerText.replace(/\\n$/, "")).join("\\n");
-const go = { 37: ["backward", "character"], 39: ["forward", "character"], 38: ["backward", "line"], 40: ["forward", "line"], 36: ["backward", "lineboundary"], 35: ["forward", "lineboundary"] };
-d.addEventListener("keydown", (e) => {
-  if (e.isTrusted) return;
-  const s = d.getSelection(), act = e.shiftKey ? "extend" : "move";
-  const g = go[e.keyCode];
-  if (g) {
-    if (e.metaKey) s.modify(act, g[0], g[1] === "character" ? "lineboundary" : "documentboundary");
-    else if (e.ctrlKey || e.altKey) s.modify(act, g[0], g[1] === "line" ? "paragraph" : g[1] === "lineboundary" ? "documentboundary" : "word");
-    else s.modify(act, g[0], g[1]);
-  } else if (e.keyCode === 46) d.execCommand(s.isCollapsed ? "forwardDelete" : "delete");
-  else if (e.keyCode === 8) d.execCommand("delete");
-  else if (e.keyCode === 32) d.execCommand("insertText", false, " ");
-  else if (e.keyCode === 13) d.execCommand("insertParagraph");
-  e.preventDefault();
-});
-box.addEventListener("beforeinput", (e) => {
-  if (e.isTrusted || e.inputType !== "insertReplacementText") return;
-  e.preventDefault();
-  if (e.data) for (const part of e.data.split(/(\\n)/)) part === "\\n" ? d.execCommand("insertParagraph") : part && d.execCommand("insertText", false, part); else d.execCommand("delete");
-});
-</script>`;
+<script>(${standIn})()</script>`;
 
 const LONG = "lorem ipsum dolor ".repeat(20).trim();
 const cases = [
@@ -122,9 +249,38 @@ const cases = [
   [LONG + "\nend", 5, "D", LONG.slice(0, 5) + "\nend"],
   [LONG + "\nend", 5, "J", LONG + " end"],
   [LONG + "\nend", 300, "Onew<Esc>", "new\n" + LONG + "\nend"],
+  [LONG + "\nend", 5, "jdd", "end"], // "j" goes down a row on the screen.
+  ["one\ntwo", 4, "yyp", "one\ntwo\ntwo"],
+  ["one\ntwo", 4, "yypx", "one\ntwo\nwo"],
+  ["one\ntwo", 4, "yyP", "one\ntwo\ntwo"],
+  [LONG + "\nend", 100, "x", LONG.slice(0, 100) + LONG.slice(101) + "\nend"],
+  [LONG + "\nend", 89, "x", LONG.slice(0, 89) + LONG.slice(90) + "\nend"],
+  [LONG + "\nend", 90, "x", LONG.slice(0, 90) + LONG.slice(91) + "\nend"],
+  [
+    LONG + "\nend",
+    87,
+    "llix<Esc>",
+    LONG.slice(0, 89) + "x" + LONG.slice(89) + "\nend",
+  ],
+  [LONG + "\nend", 80, "v$hd", LONG.slice(0, 80) + "\nend"],
+  [LONG + "\nend", 0, "yyjp", LONG + "\n" + LONG + "\nend"],
+  ["one\ntwo", 0, "GA end<Esc>ggwdw", "one\nend"],
+  ["one two\nthree", 0, "Gggdw", "two\nthree"],
+  ["  one ", 3, "0dw", "one "],
+  ["  one two", 0, "/ two<CR>x", "  onetwo"],
+  ["one two", 5, "yiwx", "one wo"],
+  ["one two", 0, "~~x", "ON two"],
+  ["one two", 0, "2~x", "ON two"],
+  ["one\ntwo", 1, "yjx", "oe\ntwo"],
+  ["one two", 5, "gUiwx", "one WO"],
+  ["one two", 4, "dwx", "one"],
+  ["one\ntwo", 4, "ddx", "ne"],
+  ["  ab\n  cd\nef", 0, "ddx", "  d\nef"],
+  ["one two", 4, "veyx", "one wo"],
+  ["one two", 4, "ve~x", "one WO"],
+  ["one\ntwo\nthree", 5, "Vyp", "one\ntwo\ntwo\nthree"],
+  ["one two\nthree four", 0, "wD", "one \nthree four"],
 ];
-// Formatting that an edit elsewhere must not disturb.
-const rich = "<p>one <b>bold</b> <a href='https://example.com'>link</a></p><p>one</p>";
 const only = process.argv[2];
 // Everything twice: at a relaxed pace, and faster than anyone types.
 const jobs = [90, 0].flatMap((delay) => cases.map((c) => [...c, delay]))
@@ -155,30 +311,43 @@ const server = await serve({ "/": "x" });
 let bad = 0;
 await Promise.all(Array.from({ length: 5 }, async () => {
   const browser = await launch({ protocolTimeout: 20000 });
+  let p = await open(browser);
   for (let c; (c = jobs.shift());) {
     const [text, pos, keys, want, delay] = c;
-    const p = await open(browser);
-    await p.evaluate((t, n) => window.setDoc(t, n), text, pos);
-    await type(p, keys, delay);
-    await new Promise((r) => setTimeout(r, 250));
-    const got = await p.evaluate(() => window.getDoc());
+    const run = async () => {
+      await p.evaluate((t, n) => window.setDoc(t, n), text, pos);
+      await type(p, keys, delay);
+      let got;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, i ? 25 : 80));
+        if ((got = await p.evaluate(() => window.getDoc())) === want) break;
+      }
+      await p.keyboard.press("Escape");
+      await new Promise((r) => setTimeout(r, 40));
+      return got;
+    };
+    let got = await run();
+    if (got !== want) { // Not because of what an earlier case left behind?
+      await p.close();
+      p = await open(browser);
+      got = await run();
+    }
     if (got !== want) {
       bad++;
+      const short = (t) => JSON.stringify(t.replace(LONG, "<LONG>"));
       console.log(
-        `${keys} @${pos} in ${JSON.stringify(text)}: got ${JSON.stringify(got)} want ${
-          JSON.stringify(want)
-        }`,
+        `${keys} @${pos} in ${short(text)}: got ${short(got)} want ${short(want)}`,
       );
     }
-    await p.close();
   }
   if (!jobs.formatDone && (jobs.formatDone = true) && !only) {
     const p = await open(browser);
-    await p.evaluate((h) => window.setHTML(h), rich);
+    // Formatting that an edit elsewhere must not disturb.
+    await p.evaluate(() => window.setDoc("one bold link\none", 0, [[4, 8, "b"], [9, 13, "a"]]));
     await type(p, ":%s/one/1/<CR>", 90);
     await new Promise((r) => setTimeout(r, 600));
-    const kept = await p.evaluate(() => window.getHTML());
-    if (!/1 <b>bold<\/b> <a [^>]*>link<\/a><\/p><p[^>]*>1/.test(kept)) {
+    const kept = await p.evaluate(() => window.getTags());
+    if (kept !== "1 bbboblbd alaianak\n1") {
       bad++;
       console.log("formatting lost by :s : " + kept);
     }
