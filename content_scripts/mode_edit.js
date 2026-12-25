@@ -907,7 +907,11 @@
             msg.rules = JSON.parse(JSON.stringify(freshRules));
           } catch (_) {}
         }
-        const resp = await chrome.runtime.sendMessage(msg);
+        // A background script that is stuck must not keep editing from starting.
+        const resp = await Promise.race([
+          chrome.runtime.sendMessage(msg),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("no answer")), 1000)),
+        ]);
         if (revision !== editStateRevision || editUrl !== contentTabUrl()) return editEnabledForUrl;
         if (resp?.url && resp.url !== editUrl) return editEnabledForUrl;
         if (resp && typeof resp.isEnabledForUrl === "boolean") {
