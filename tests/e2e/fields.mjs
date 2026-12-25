@@ -297,7 +297,7 @@ test("a 1 MB textarea stays responsive", `<textarea id=e rows=20 cols=80></texta
   const t = Date.now();
   await type(p, "wwjdwGgg}ddjjj");
   const ms = Date.now() - t;
-  if (ms > 3500) throw new Error(`14 keys took ${ms} ms`);
+  if (ms > (process.env.BROWSER ? 8000 : 3500)) throw new Error(`14 keys took ${ms} ms`);
 });
 test("a 3,000 line rich document stays responsive", rich("") + `<script>e.innerHTML="<p>lorem ipsum <b>dolor</b> sit amet</p>".repeat(3000)</script>`, async (p) => {
   await start(p);

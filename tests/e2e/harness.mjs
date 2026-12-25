@@ -9,16 +9,35 @@ import puppeteer from "puppeteer";
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.resolve(here, "../..");
+// However a run ends, take its browsers and temp files with it. Leftovers slow down the next run.
+const browsers = new Set(), tempDirs = new Set();
+export function tempDir(prefix) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.add(dir);
+  return dir;
+}
+function track(browser) {
+  browsers.add(browser);
+  browser.once("disconnected", () => browsers.delete(browser));
+  return browser;
+}
+process.on("exit", () => {
+  for (const b of browsers) b.process()?.kill("SIGKILL");
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
+
 const shipped = ["background_scripts", "content_scripts", "icons", "lib", "pages", "resources"];
 
 export function buildExtension() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "vim-ext-"));
+  const dir = tempDir("vim-ext-");
   for (const d of shipped) cpSync(path.join(root, d), path.join(dir, d), { recursive: true });
   writeFileSync(path.join(dir, "manifest.json"), readFileSync(path.join(root, "manifest.json")));
   return dir;
 }
 
 export async function launch(options = {}) {
+  if (process.env.BROWSER === "firefox") return launchFirefox();
   const ext = buildExtension();
   const browser = await puppeteer.launch({
     headless: true,
@@ -27,13 +46,12 @@ export async function launch(options = {}) {
     defaultViewport: { width: 1280, height: 800 },
     ...options,
   });
-  browser.once("disconnected", () => rmSync(ext, { recursive: true, force: true }));
-  return browser;
+  return track(browser);
 }
 
 // Firefox loads the built package: run `./make.js package` first.
 export async function launchFirefox() {
-  const browser = await puppeteer.launch({ browser: "firefox", headless: true });
+  const browser = track(await puppeteer.launch({ browser: "firefox", headless: true }));
   await browser.installExtension(path.join(root, "dist/firefox"));
   return browser;
 }

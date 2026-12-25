@@ -1,10 +1,8 @@
 // Real editor frameworks: the framework's own document must match what Vim would produce.
 // `node editors.mjs [kind...]`
 import { build } from "esbuild";
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { here, launch, openPage, serve, type } from "./harness.mjs";
+import { here, launch, openPage, serve, tempDir, type } from "./harness.mjs";
 import { runVim } from "./vim_oracle.mjs";
 
 const TEXT = "one two three\n\nfour five six\nseven";
@@ -17,7 +15,7 @@ export const UNTOUCHED = ["codemirror6", "codemirror5", "ace"];
 const kinds = process.argv.length > 2 ? process.argv.slice(2) : IN_PLACE;
 
 const want = runVim(KEYS.map((keys) => ({ text: TEXT, pos: 0, keys })));
-const out = mkdtempSync(path.join(os.tmpdir(), "vim-editors-"));
+const out = tempDir("vim-editors-");
 await build({
   entryPoints: [path.join(here, "editors_entry.mjs")],
   bundle: true,
@@ -34,7 +32,7 @@ const server = await serve({ "/": page }, out);
 let bad = 0;
 const queue = kinds.flatMap((kind) => KEYS.map((keys, i) => ({ kind, keys, i })));
 const score = {};
-await Promise.all(Array.from({ length: 5 }, async () => {
+await Promise.all(Array.from({ length: process.env.BROWSER ? 2 : 5 }, async () => {
   const browser = await launch({ protocolTimeout: 20000 });
   for (let job; (job = queue.shift());) {
     const { kind, keys, i } = job;
@@ -81,6 +79,5 @@ await Promise.all(Array.from({ length: 5 }, async () => {
   await browser.close();
 }));
 server.close();
-rmSync(out, { recursive: true });
 for (const [k, [a, b]] of Object.entries(score)) console.log(`${k}: ${a}/${b}`);
 process.exit(bad ? 1 : 0);

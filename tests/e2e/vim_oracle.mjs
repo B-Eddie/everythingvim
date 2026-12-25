@@ -1,12 +1,11 @@
 // Runs cases through real Vim so the engine is checked against Vim, not against our memory of it.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { tokens } from "./harness.mjs";
+import { tempDir, tokens } from "./harness.mjs";
 
 export function runVim(cases) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "vim-oracle-"));
+  const dir = tempDir("vim-oracle-");
   const input = path.join(dir, "in.json"), output = path.join(dir, "out.json");
   writeFileSync(
     input,

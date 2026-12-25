@@ -86,6 +86,21 @@
     }
   }
 
+  // Firefox turns a "\n" into a <br>. A paragraph is what Enter makes, and keeps list items separate.
+  const IS_FIREFOX = navigator.userAgent.includes("Firefox/");
+  function editRichSelection(str) {
+    const plain = document.activeElement?.closest?.("[contenteditable=plaintext-only]");
+    if (!IS_FIREFOX || plain || !str.includes("\n")) return editSelection(str);
+    if (!getSelection().isCollapsed) editSelection("");
+    let ok = true;
+    for (const part of str.split(/(\n)/)) {
+      if (part === "\n") {
+        ok = document.execCommand("insertParagraph") || editSelection("\n");
+      } else if (part) ok = editSelection(part);
+    }
+    return ok;
+  }
+
   function lineHeight(el) {
     const cs = getComputedStyle(el);
     return parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) || 14) * 1.2;
@@ -417,7 +432,7 @@
       const active = el.getRootNode().activeElement;
       if (active !== el && !el.contains(active)) el.focus({ preventScroll: true });
       this.select(a, b);
-      if (!editSelection(str) && this.model().text === text && !isNotionEditor(el)) {
+      if (!editRichSelection(str) && this.model().text === text && !isNotionEditor(el)) {
         const type = str ? "insertText" : "deleteContentBackward";
         if (fireBeforeInput(el, type, str || null)) {
           const range = this.selection().getRangeAt(0);
@@ -501,10 +516,17 @@
   // pop-up editor instead.
 
   function pasteEvent(text, html) {
-    const data = new DataTransfer();
-    if (html) data.setData("text/html", html);
-    data.setData("text/plain", text);
-    return new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    const init = { bubbles: true, cancelable: true };
+    let event;
+    if (IS_FIREFOX) {
+      // Firefox ignores `clipboardData` here. Its own `data` option gives a clipboard we can add to.
+      event = new ClipboardEvent("paste", { ...init, data: text, dataType: "text/plain" });
+    } else {
+      event = new ClipboardEvent("paste", { ...init, clipboardData: new DataTransfer() });
+      event.clipboardData.setData("text/plain", text);
+    }
+    if (html) event.clipboardData.setData("text/html", html);
+    return event;
   }
   function keyEvent(key, keyCode, extra) {
     const init = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true };
@@ -529,12 +551,12 @@
     backspaceJoins: true,
     erase: (el) => beforeInput(el, "deleteContentBackward") && editSelection(""),
     text: (el, s) => beforeInput(el, "insertText", s) && editSelection(s),
-    newline: (el) => beforeInput(el, "insertParagraph") && editSelection("\n"),
+    newline: (el) => beforeInput(el, "insertParagraph") && editRichSelection("\n"),
   };
   const viaCommands = {
     erase: () => editSelection(""),
     text: (_el, s) => editSelection(s),
-    newline: () => editSelection("\n"),
+    newline: () => editRichSelection("\n"),
   };
   const ROUTES = {
     // Splits the paragraph like Enter does. A synthetic Enter would send the message in chat apps.
@@ -545,7 +567,12 @@
     quill: viaCommands,
     tinymce: viaCommands,
     lexical: viaInputEvents,
-    slate: viaInputEvents,
+    // Slate leaves single letters to the browser, and Firefox then announces them a second time.
+    // It always inserts a replacement itself.
+    slate: {
+      ...viaInputEvents,
+      text: (el, s) => beforeInput(el, "insertReplacementText", s) && editSelection(s),
+    },
     ckeditor: viaInputEvents,
     draftjs: {
       erase: (el) => el.dispatchEvent(keyEvent("Backspace", 8)),

@@ -1,13 +1,11 @@
 // Page navigation, and code editors that must keep their own keys. Also run against Firefox:
 // `node nav.mjs firefox`
 import { build } from "esbuild";
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { here, launch, launchFirefox, openPage, serve, type } from "./harness.mjs";
+import { here, launch, launchFirefox, openPage, serve, tempDir, type } from "./harness.mjs";
 
 const firefox = process.argv[2] === "firefox";
-const out = mkdtempSync(path.join(os.tmpdir(), "vim-nav-"));
+const out = tempDir("vim-nav-");
 await build({
   entryPoints: [path.join(here, "editors_entry.mjs")],
   bundle: true,
@@ -92,6 +90,5 @@ await check("f shows hints and follows one", async () => {
 });
 await browser.close();
 server.close();
-rmSync(out, { recursive: true });
 console.log(`${count - bad}/${count} navigation tests pass`);
 process.exit(bad ? 1 : 0);

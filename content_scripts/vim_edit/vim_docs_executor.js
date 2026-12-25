@@ -1769,6 +1769,11 @@
     async exec(result) {
       focusEditor();
       if (!result || !result.kind) return;
+      if (this.modeAPI.isVisual() && result.command?.id !== "visual_reselect") {
+        const mode = this.modeAPI.getMode();
+        // Motions move the end of the selection, so only commands and operators end it.
+        if (result.kind !== "motion") this.rememberVisual(mode);
+      }
       switch (result.kind) {
         case "motion":
           return this.execMotion(
@@ -2408,9 +2413,29 @@
           break;
         }
         default:
-          this.stub("motion:" + id);
-          break;
+          return this.coreMotion(id, count, withShift, args);
       }
+    }
+
+    // Motions that only need the text are worked out by the engine that ordinary fields use.
+    coreMotion(id, count, withShift, args) {
+      const text = this.nav.extractDocumentText();
+      const at = this.nav.caretIndex();
+      if (!text || !at || at.index < 0) return false;
+      const marks = {};
+      for (const [name, m] of Object.entries(this.marks)) marks[name] = m.index;
+      const core = Object.assign(Object.create(VimCore.prototype), {
+        T: new VimText(text),
+        p: Math.min(at.index, text.length),
+        st: { marks },
+        s: {},
+        host: {},
+        isVisual: () => withShift,
+      });
+      const m = core.motion(id, count, true, args || {}, withShift);
+      if (!m || m.failed || m.p === core.p) return false;
+      const to = m.kind === "in" && withShift ? core.T.next(m.p) : m.p;
+      return this.nav.setCaretIndex(to, withShift);
     }
 
     selectByMotion(motion, count) {
@@ -2558,6 +2583,13 @@
         });
       }
       this.selectByMotion(motion, times);
+      // The arrow-key motions select in Docs itself, which can happen without us seeing the text.
+      // Every other motion sets the selection here, so no selection means it found nothing.
+      const byKeys = /^(left|right|up|down|display_|line_|first_|last_|paragraph_|page_|half_page_)/;
+      if (!byKeys.test(motion.id) && !getSelectedText()) {
+        this._pendingInsertCmd = null;
+        return;
+      }
       // Wait for Docs to apply the selection (selectionchange + mutation observers).
       await waitForDocsResponse();
       this.applyOperator(operator, result.register);
@@ -4033,6 +4065,43 @@
           return;
         }
 
+        case "goto_mark_line": {
+          this._recordJumpBeforeMove();
+          this.coreMotion("mark_line", 1, this.modeAPI.isVisual(), result.command.args);
+          return;
+        }
+        case "goto_prev_context":
+          return this.execCommand("jump_prev_pos", result);
+        case "open_command_line":
+          return this.modeAPI.openPrompt(":");
+        case "visual_join":
+        case "visual_join_no_space": {
+          const gap = id === "visual_join" ? " " : "";
+          return this.replaceVisual((text) =>
+            text.replace(/\n+$/, "").split("\n").map((l, i) => i && gap ? l.trimStart() : l)
+              .filter((l, i) => l || !i).join(gap) + (/\n$/.test(text) ? "\n" : "")
+          );
+        }
+        case "visual_replace_char": {
+          const ch = result.command.args?.char;
+          if (!ch || /^<.+>$/.test(ch)) return;
+          return this.replaceVisual((text) => text.replace(/[^\n]/gu, ch));
+        }
+        case "visual_format":
+          return this.replaceVisual((text) => this.reflowString(text));
+        case "visual_reindent":
+          return this.replaceVisual((text) =>
+            this.indentBlock(text, this.computeCurrentLineIndent() || "")
+          );
+        case "visual_reselect": {
+          const last = this._lastVisual;
+          if (!last) return;
+          this.nav.setCaretIndex(last.start, false);
+          this.nav.setCaretIndex(last.end, true);
+          this.modeAPI.setMode(last.mode);
+          return;
+        }
+
         // Searches / marks / jumps / inc-dec (stubs)
         default:
           if (id.startsWith("search_")) return this.stub("search");
@@ -4051,6 +4120,27 @@
           }
           return this.stub("command:" + id);
       }
+    }
+
+    // Rewrites the selected text and goes back to normal mode.
+    replaceVisual(change) {
+      const text = getSelectedText();
+      if (text) {
+        const out = change(text);
+        if (out !== text) this.insertReplacementText(out);
+      }
+      this.modeAPI.setMode("normal");
+      this.vlDisp = null;
+    }
+
+    // Kept for "gv".
+    rememberVisual(mode) {
+      const length = getSelectedText().length;
+      const at = this.nav.caretIndex();
+      if (!length || at.index < 0) return;
+      // caretIndex() reports the end of a selection, whichever way it was made.
+      const end = at.index;
+      this._lastVisual = { start: Math.max(0, end - length), end, mode };
     }
 
     visualLineDown(count) {
