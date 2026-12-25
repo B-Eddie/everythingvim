@@ -161,6 +161,7 @@
   const ATOMS = new Set(["IMG", "VIDEO", "AUDIO", "CANVAS", "IFRAME", "OBJECT", "SVG", "svg", "INPUT",
     "BUTTON", "SELECT", "TEXTAREA", "HR"]);
   const ATOM_CHAR = "\ufffc";
+  const FILLER = /[\ufeff\u2060\u200b]/;
   const indexIn = (node) => Array.prototype.indexOf.call(node.parentNode.childNodes, node);
 
   // Builds { text, lines, stops } for `root`, following how the browser lays the text out: collapsed
@@ -204,6 +205,21 @@
 
     const addText = (node, ws) => {
       const s = node.nodeValue;
+      // Editors put invisible filler in empty lines to give the caret somewhere to go.
+      if (FILLER.test(s)) {
+        const map = [];
+        let out = "";
+        for (let i = 0; i < s.length; i++) {
+          if (FILLER.test(s[i]) || s[i] === "\n") continue;
+          out += s[i] === "\u00a0" ? " " : s[i];
+          map.push(i);
+        }
+        if (out) {
+          map.push(map[map.length - 1] + 1);
+          add({ node, map }, out);
+        } else if (!line) emptyLine(node, 0);
+        return;
+      }
       if (ws === "normal" || ws === "nowrap" || ws === "collapse") {
         const map = [];
         let out = "";
@@ -287,7 +303,7 @@
   const stopStart = (s) =>
     s.atom
       ? { node: s.node.parentNode, offset: indexIn(s.node) }
-      : { node: s.node, offset: s.empty ? s.offset : s.map ? s.map[0] ?? 0 : s.base };
+      : { node: s.node, offset: s.empty ? s.offset : s.map ? 0 : s.base };
   const stopEnd = (s) =>
     s.atom
       ? { node: s.node.parentNode, offset: indexIn(s.node) + 1 }
@@ -342,6 +358,7 @@
       const s = stops[lo - 1], next = stops[lo];
       if (!s) return 0;
       if (s.node === node && node.nodeType === 3) {
+        if (s.empty) return s.start;
         if (!s.map) return s.start + Math.min(offset - s.base, s.len);
         let i = 0;
         while (i < s.len && s.map[i] < offset) i++;
@@ -477,6 +494,156 @@
   }
   RichSurface.cache = new WeakMap();
 
+  // ---- editors that own their document (ProseMirror, Slate, Lexical, ...) ----
+  // These render the page from their own model, often a moment after the input event. Each edit goes
+  // in through an event the framework already handles; until it shows up in the page, `goal` holds the
+  // text and caret Vim is working with. If an edit never shows up, the router is told, and it offers the
+  // pop-up editor instead.
+
+  function pasteEvent(text, html) {
+    const data = new DataTransfer();
+    if (html) data.setData("text/html", html);
+    data.setData("text/plain", text);
+    return new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+  }
+  function keyEvent(key, keyCode, extra) {
+    const init = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true };
+    return new KeyboardEvent("keydown", { ...init, ...extra });
+  }
+  function beforeInput(el, inputType, data) {
+    const event = inputEvent("beforeinput", inputType, data, true);
+    try {
+      const { startContainer, startOffset, endContainer, endOffset } =
+        (el.getRootNode().getSelection?.() || getSelection()).getRangeAt(0);
+      const range = new StaticRange({ startContainer, startOffset, endContainer, endOffset });
+      const init = { bubbles: true, cancelable: true, composed: true, inputType };
+      return el.dispatchEvent(
+        new InputEvent("beforeinput", { ...init, data: data ?? null, targetRanges: [range] }),
+      );
+    } catch (_) {
+      return el.dispatchEvent(event);
+    }
+  }
+  // An event the framework doesn't cancel is one it expects the browser to carry out.
+  const viaInputEvents = {
+    backspaceJoins: true,
+    erase: (el) => beforeInput(el, "deleteContentBackward") && editSelection(""),
+    text: (el, s) => beforeInput(el, "insertText", s) && editSelection(s),
+    newline: (el) => beforeInput(el, "insertParagraph") && editSelection("\n"),
+  };
+  const viaCommands = {
+    erase: () => editSelection(""),
+    text: (_el, s) => editSelection(s),
+    newline: () => editSelection("\n"),
+  };
+  const ROUTES = {
+    // Splits the paragraph like Enter does. A synthetic Enter would send the message in chat apps.
+    prosemirror: {
+      ...viaCommands,
+      newline: (el) => el.dispatchEvent(pasteEvent("\n", "<p></p><p></p>")),
+    },
+    quill: viaCommands,
+    tinymce: viaCommands,
+    lexical: viaInputEvents,
+    slate: viaInputEvents,
+    ckeditor: viaInputEvents,
+    draftjs: {
+      erase: (el) => el.dispatchEvent(keyEvent("Backspace", 8)),
+      text: (el, s) => el.dispatchEvent(pasteEvent(s)),
+      newline: (el) => el.dispatchEvent(pasteEvent("\n")),
+    },
+  };
+
+  class ManagedSurface extends RichSurface {
+    constructor(el, kind, host) {
+      super(el);
+      this.route = ROUTES[kind];
+      this.host = host;
+      this.queue = [];
+      this.goal = null;
+    }
+    read() {
+      const g = this.goal;
+      return g ? { text: g.text, pos: g.back ? g.a : g.b, start: g.a, end: g.b } : super.read();
+    }
+    select(a, b, back) {
+      if (this.goal) Object.assign(this.goal, { a, b, back });
+      else super.select(a, b, back);
+    }
+    restore() {
+      return false;
+    }
+    displayMove(pos, dir, n) {
+      return this.goal ? pos : super.displayMove(pos, dir, n);
+    }
+    splice(a, b, str) {
+      const { text } = this.read();
+      const caret = a + str.length;
+      const goal = text.slice(0, a) + str + text.slice(b);
+      if (!str && a > 0 && b > a && text[a - 1] === "\n" && text[b - 1] === "\n") {
+        a--;
+        b--;
+      }
+      const erase = (x, y) => this.queue.push({ a: x, b: y, do: (r) => r.erase(this.el), str: "" });
+      // Editors ignore the last line break of a selection that ends at the start of a paragraph, so
+      // trailing breaks go one at a time.
+      let end = b;
+      while (end > a && text[end - 1] === "\n") end--;
+      if (end > a) erase(a, end);
+      for (; end < b; end++) erase(a, a + 1);
+      for (const part of str.split(/(\n)/)) {
+        if (!part) continue;
+        const run = part === "\n" ? (r) => r.newline(this.el) : (r) => r.text(this.el, part);
+        this.queue.push({ a, b: a, do: run, str: part });
+        a += part.length;
+      }
+      this.goal = { text: goal, a: caret, b: caret, back: false };
+      this.run();
+      return goal;
+    }
+    async run() {
+      if (this.running) return;
+      this.running = true;
+      let ok = true;
+      for (let step; ok && (step = this.queue.shift());) {
+        const before = this.model().text;
+        const want = before.slice(0, step.a) + step.str + before.slice(step.b);
+        const joins = this.route.backspaceJoins && !step.str && before.slice(step.a, step.b) === "\n";
+        super.select(joins ? step.b : step.a, step.b);
+        // Frameworks learn the selection from this event, which the browser would only send later.
+        document.dispatchEvent(new Event("selectionchange"));
+        step.do(this.route);
+        ok = await this.settles(want);
+        // Let the framework finish rendering before the next step moves the selection.
+        if (this.queue.length) await new Promise((r) => setTimeout(r, 0));
+      }
+      this.running = false;
+      const goal = this.goal;
+      this.goal = null;
+      this.queue.length = 0;
+      if (!ok) return this.host.editRejected?.(this.el);
+      const place = () => {
+        if (!this.el.contains(this.selection().focusNode)) return;
+        super.select(goal.a, goal.b, goal.back);
+        document.dispatchEvent(new Event("selectionchange"));
+      };
+      place();
+      // Rendering can move the caret once more. Put it back, unless more has happened since.
+      await new Promise((r) => setTimeout(r, 0));
+      const now = super.read();
+      const moved = now.start !== goal.a || now.end !== goal.b;
+      if (!this.goal && moved && now.text === goal.text) place();
+      this.host.editSettled?.();
+    }
+    async settles(want) {
+      for (let i = 0; i < 60; i++) {
+        await (i < 2 ? null : new Promise((r) => setTimeout(r, i < 6 ? 0 : 8)));
+        if (this.model().text === want) return true;
+      }
+      return false;
+    }
+  }
+
   // ---- executor ----
 
   class Executor extends globalThis.VimCore {
@@ -487,7 +654,15 @@
           const el = getEditor();
           if (!el || !(isTextField(el) || el.isContentEditable)) return null;
           let s = surfaces.get(el);
-          if (!s) surfaces.set(el, s = isTextField(el) ? new InputSurface(el) : new RichSurface(el));
+          if (!s) {
+            const kind = isTextField(el) ? null : modeAPI.editorKind?.(el);
+            s = isTextField(el)
+              ? new InputSurface(el)
+              : ROUTES[kind]
+              ? new ManagedSurface(el, kind, modeAPI)
+              : new RichSurface(el);
+            surfaces.set(el, s);
+          }
           return s;
         },
         message: (text, isError) => modeAPI.showMessage?.(text, isError),

@@ -31,6 +31,13 @@ export async function launch(options = {}) {
   return browser;
 }
 
+// Firefox loads the built package: run `./make.js package` first.
+export async function launchFirefox() {
+  const browser = await puppeteer.launch({ browser: "firefox", headless: true });
+  await browser.installExtension(path.join(root, "dist/firefox"));
+  return browser;
+}
+
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 export function serve(pages, dir = here) {
   return new Promise((resolve) => {
@@ -59,7 +66,7 @@ export function serve(pages, dir = here) {
 
 export async function openPage(browser, url) {
   const page = await browser.newPage();
-  await page.emulateFocusedPage(true);
+  await page.emulateFocusedPage?.(true).catch(() => {});
   await page.goto(url);
   await page.waitForFunction(
     () => document.documentElement.dataset.everythingvimEditReady === "true",
@@ -72,8 +79,9 @@ export async function openPage(browser, url) {
 export const tokens = (keys) => keys.match(/<(?:Esc|CR|BS|Tab|Del|C-.|[A-Z][a-z]+)>|[^]/gu) || [];
 
 const named = { Esc: "Escape", CR: "Enter", BS: "Backspace", Tab: "Tab", Space: " " };
-export async function type(page, keys) {
+export async function type(page, keys, delay = 0) {
   for (const t of tokens(keys)) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
     const m = /^<(.+)>$/s.exec(t);
     if (!m) {
       await page.keyboard.press(t === "\n" ? "Enter" : t);

@@ -16,14 +16,8 @@ class InsertMode extends Mode {
 
     // This list of keys is parsed from the user's key mapping config by commands.js, and stored in
     // chrome.storage.session.
-    chrome.storage.session.get("passNextKeyKeys").then((value) => {
-      this.passNextKeyKeys = value.passNextKeyKeys || [];
-    });
-
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName != "local") return;
-      if (changes.passNextKeyKeys == null) return;
-      this.passNextKeyKeys = changes.passNextKeyKeys.newValue;
+    Utils.monitorChromeSessionStorage("passNextKeyKeys", (value) => {
+      this.passNextKeyKeys = value;
     });
 
     const handleKeyEvent = (event) => {
@@ -49,7 +43,8 @@ class InsertMode extends Mode {
         // Unsupported fields still need native Escape (autocomplete, validation and dialogs).
         if (
           this.permanent && globalThis.__EVERYTHINGVIM_CAN_EDIT__ &&
-          (/^(INPUT|TEXTAREA)$/.test(activeElement?.tagName) || activeElement?.isContentEditable) &&
+          (/^(INPUT|TEXTAREA)$/.test(activeElement?.tagName) || activeElement?.isContentEditable ||
+            activeElement?.editContext != null) &&
           !globalThis.__EVERYTHINGVIM_CAN_EDIT__(activeElement)
         ) return this.passEventToPage;
         if (DomUtils.isFocusable(activeElement)) {

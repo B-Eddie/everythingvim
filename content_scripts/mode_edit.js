@@ -47,6 +47,8 @@
   let editorHasFocus = false;
   let insertOps = null; // Docs '.'-repeat tracking {text, bs}
   const editorModes = new WeakMap();
+  // Rich text editors where an in-place edit didn't take. Esc opens the pop-up editor there.
+  const rejectedEditors = new WeakSet();
   const handledKeyEvents = new WeakSet();
 
   // ---------- indicator preferences ----------
@@ -317,7 +319,7 @@
   function docsExecExLine(line) {
     const t = String(line || "").trim();
     if (!t) return;
-    const ex = docsExecutor || executor;
+    const ex = activeExecutor();
 
     // ":42" — jump to line 42.
     if (/^[0-9]+$/.test(t)) {
@@ -537,7 +539,7 @@
     if (!docsCmdline) return;
     const type = docsCmdline.type;
     const raw = docsCmdline.text;
-    const ex = docsExecutor || executor;
+    const ex = activeExecutor();
     docsCloseCmdline();
 
     if (type === "/" || type === "?") {
@@ -3091,7 +3093,7 @@
         ) {
           try {
             const ed = findEditor(eventTrueTarget(e));
-            const kind = ed && detectComplexEditor(ed);
+            const kind = ed && rejectedEditors.has(ed) && detectComplexEditor(ed);
             if (ed && kind) {
               suppress(e);
               currentEditor = ed;
@@ -3139,6 +3141,14 @@
       currentEditor = editor;
 
       if (!parser.awaitingCharFor) token = NAVIGATION_TOKENS[token] || token;
+
+      // "/" after an operator, as in "d/word", isn't in the key table.
+      if ((token === "/" || token === "?") && parser.haveOperator && !parser.awaitingCharFor) {
+        suppress(e);
+        markSuppressed(e);
+        docsOpenCmdline(token);
+        return;
+      }
 
       // Let browser/Vimium handle privileged chords (C-t, C-w, C-l...).
       if (
@@ -3364,7 +3374,7 @@
           } else if (cid === "insert_register") {
             try {
               const nm = (res.command.args && res.command.args.char) || '"';
-              const ex = docsExecutor || executor;
+              const ex = activeExecutor();
               const tv = ex && ex.getRegisterText ? ex.getRegisterText(nm) : "";
               if (tv) appendOpText(tv);
             } catch (_) {}
@@ -4351,6 +4361,13 @@
           tempNormal = !!v;
         },
         isTempNormal: () => tempNormal,
+        editorKind: detectComplexEditor,
+        editSettled: scheduleBlockCaret,
+        editRejected: (el) => {
+          rejectedEditors.add(el);
+          docsShowMessage("This editor refused the change. Press Esc to edit in a pop-up instead", true);
+          setMode("insert");
+        },
         openPrompt: (type) => docsOpenCmdline(type, mode.startsWith("visual") && type === ":" ? "" : undefined),
         // A copy event works on insecure pages too, and unlike a helper frame never moves focus.
         copy: (text) => {

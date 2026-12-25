@@ -82,22 +82,32 @@
     bol(p) {
       return this.clamp(this.firstNonBlank(p));
     }
+    // Offsets of the line starts, found once per text.
+    get starts() {
+      if (!this._starts) {
+        this._starts = [0];
+        for (let i = this.t.indexOf("\n"); i >= 0; i = this.t.indexOf("\n", i + 1)) {
+          this._starts.push(i + 1);
+        }
+      }
+      return this._starts;
+    }
     lineNo(p) {
-      let c = 0;
-      for (let i = this.t.indexOf("\n"); i >= 0 && i < p; i = this.t.indexOf("\n", i + 1)) c++;
-      return c;
+      const { starts } = this;
+      let lo = 0, hi = starts.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (starts[mid] <= p) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo - 1;
     }
     lineCount() {
-      return this.lineNo(this.n) + 1;
+      return this.starts.length;
     }
     lineStart(no) {
-      let p = 0;
-      for (; no > 0; no--) {
-        const i = this.t.indexOf("\n", p);
-        if (i < 0) break;
-        p = i + 1;
-      }
-      return p;
+      const { starts } = this;
+      return starts[Math.max(0, Math.min(no, starts.length - 1))];
     }
     col(p) {
       let c = 0;
