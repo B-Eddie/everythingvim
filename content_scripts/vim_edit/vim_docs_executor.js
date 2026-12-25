@@ -618,6 +618,20 @@
     ctrlEnd: (opts = {}) => sendKeyEvent("end", { ...opts, control: true }),
   };
 
+  // The element that holds the document's text. A long document has one element per page, and then
+  // it's their common parent: with only the first page, "G" and "dG" would stop at its end.
+  function findMirrorRoot(doc) {
+    const pages = doc.querySelectorAll(".kix-page-paginated");
+    if (pages.length > 1) {
+      let root = pages[0].parentElement;
+      const last = pages[pages.length - 1];
+      while (root && !root.contains(last)) root = root.parentElement;
+      if (root) return root;
+    }
+    return pages[0] || doc.querySelector(".kix-paginateddocumentplugin") ||
+      doc.querySelector(".kix-page") || doc.querySelector("[contenteditable='true']") || doc.body;
+  }
+
   // Precise scanner over Docs selection using safe peeks
   class GDocsNavigator {
     constructor() {
@@ -1308,19 +1322,7 @@
 
       // The kix-page-paginated contains only the actual document content (no headers/footers)
       // If that fails, try kix-paginateddocumentplugin which wraps the pages
-      const editorSelectors = [
-        ".kix-page-paginated",
-        ".kix-paginateddocumentplugin",
-        ".kix-page",
-        "[contenteditable='true']",
-      ];
-
-      let editorRoot = null;
-      for (const selector of editorSelectors) {
-        editorRoot = editorDoc.querySelector(selector);
-        if (editorRoot) break;
-      }
-      if (!editorRoot) editorRoot = editorDoc.body;
+      const editorRoot = findMirrorRoot(editorDoc);
       if (!editorRoot) return { index: -1, min: 0, max: 0 };
 
       // Build offset map by walking DOM tree
@@ -1394,6 +1396,7 @@
 
       return {
         index: caretOffset,
+        start: computeOffset(range.startContainer, range.startOffset),
         min: 0,
         max: Math.max(0, text.length - 1),
       };
@@ -1412,22 +1415,7 @@
       if (!iframe) return { root: null, doc: null, win: null };
       const editorDoc = iframe.contentDocument;
       if (!editorDoc) return { root: null, doc: null, win: null };
-      const editorSelectors = [
-        ".kix-page-paginated",
-        ".kix-paginateddocumentplugin",
-        ".kix-page",
-        "[contenteditable='true']",
-      ];
-      let editorRoot = null;
-      for (const selector of editorSelectors) {
-        try {
-          editorRoot = editorDoc.querySelector(selector);
-        } catch (_) {
-          editorRoot = null;
-        }
-        if (editorRoot) break;
-      }
-      if (!editorRoot) editorRoot = editorDoc.body;
+      const editorRoot = findMirrorRoot(editorDoc);
       this._rootCache = { root: editorRoot, doc: editorDoc, win: iframe.contentWindow, at: now };
       return this._rootCache;
     }
@@ -1549,18 +1537,7 @@
       const editorDoc = iframe.contentDocument;
       if (!editorDoc) return false;
 
-      const editorSelectors = [
-        ".kix-page-paginated",
-        ".kix-paginateddocumentplugin",
-        ".kix-page",
-        "[contenteditable='true']",
-      ];
-      let editorRoot = null;
-      for (const selector of editorSelectors) {
-        editorRoot = editorDoc.querySelector(selector);
-        if (editorRoot) break;
-      }
-      if (!editorRoot) editorRoot = editorDoc.body;
+      const editorRoot = findMirrorRoot(editorDoc);
       if (!editorRoot) return false;
 
       const nodeStartOffsets = new Map();
@@ -2417,25 +2394,87 @@
       }
     }
 
-    // Motions that only need the text are worked out by the engine that ordinary fields use.
-    coreMotion(id, count, withShift, args) {
-      const text = this.nav.extractDocumentText();
+    // The engine that ordinary fields use, on a copy of the document's text. It works out where
+    // things are, and Docs does the editing. Null when the text can't be read.
+    core(visual = false) {
+      const text = this.nav.extractDocumentText().replace(/\n$/, "");
       const at = this.nav.caretIndex();
-      if (!text || !at || at.index < 0) return false;
+      if (!text || !at || at.index < 0 || !this.nav.getFocusPathAndOffset()) return null;
       const marks = {};
       for (const [name, m] of Object.entries(this.marks)) marks[name] = m.index;
-      const core = Object.assign(Object.create(VimCore.prototype), {
+      return Object.assign(Object.create(VimCore.prototype), {
         T: new VimText(text),
         p: Math.min(at.index, text.length),
         st: { marks },
         s: {},
         host: {},
-        isVisual: () => withShift,
+        isVisual: () => visual,
       });
-      const m = core.motion(id, count, true, args || {}, withShift);
+    }
+
+    coreMotion(id, count, withShift, args) {
+      const core = this.core(withShift);
+      const m = core?.motion(id, count, true, args || {}, withShift);
       if (!m || m.failed || m.p === core.p) return false;
       const to = m.kind === "in" && withShift ? core.T.next(m.p) : m.p;
       return this.nav.setCaretIndex(to, withShift);
+    }
+
+    // Selects what an operator covers. Returns true, false if there's nothing there (so nothing may
+    // be deleted), or null if the text can't be read and the caller has to use arrow keys.
+    // In visual line mode, widens the selection to whole lines, for `op`.
+    selectVisualLines(op) {
+      if (this.modeAPI.getMode() !== "visualLine") return;
+      const core = this.core();
+      const at = this.nav.caretIndex();
+      if (!core || at.start == null) return;
+      this.selectLines(core.T, Math.min(at.start, core.T.n), Math.min(at.index, core.T.n), op);
+    }
+
+    selectedLines() {
+      const core = this.core(), at = this.nav.caretIndex();
+      if (!core) return null;
+      return [core.T.lineNo(at.start), core.T.lineNo(Math.max(at.start, at.index - 1))];
+    }
+
+    selectLines(T, a, b, op) {
+      a = T.ls(a);
+      b = T.le(b);
+      this._lastSelText = T.t.slice(a, b) + "\n";
+      if (op === "delete") {
+        if (b < T.n) b++;
+        else if (a > 0) a--;
+      }
+      this.nav.setCaretIndex(a, false);
+      if (b > a) this.nav.setCaretIndex(b, true);
+    }
+
+    selectForOperator(result) {
+      const id = result.motion?.id || "";
+      if (/^(display|screen|page|half_page|scroll|search|repeat_ft)/.test(id)) return null;
+      const core = this.core();
+      if (!core) return null;
+      if (/^(find|till)_/.test(id)) {
+        const till = id.startsWith("till"), dir = id.endsWith("next") ? "right" : "left";
+        this.lastFind = { dir, target: result.motion.args?.char, till };
+      }
+      let range = null;
+      core.operate = (_op, a, b, line) => (range = { a, b, line }, core.p);
+      core.commit = core.commitOp = () => {};
+      const r = { ...result, count: result.count || 1 };
+      if (r.motion) core.operatorMotion(r);
+      else if (r.textobj) core.operatorObject(r);
+      else core.operatorSelf(r);
+      if (!range) return false;
+      const { a, b, line } = range;
+      this._lastSelType = line ? "line" : "char";
+      if (line) {
+        this.selectLines(core.T, a, b, r.operator);
+        return true;
+      }
+      this.nav.setCaretIndex(a, false);
+      if (b > a) this.nav.setCaretIndex(b, true);
+      return true;
     }
 
     selectByMotion(motion, count) {
@@ -2445,6 +2484,8 @@
     applyOperator(op, register) {
       focusEditor();
       const selected = getSelectedText();
+      const exact = this._lastSelText;
+      this._lastSelText = null;
       const setReg = (name, text, type) => {
         const r = (name && typeof name === "string") ? name : '"';
         const obj = { text: text || "", type: type || "char" };
@@ -2454,7 +2495,7 @@
       switch (op) {
         case "delete":
           if (selected && selected.length) {
-            let toYank = selected;
+            let toYank = exact || selected;
             let toType = this._lastSelType || "char";
             if (toType === "line" && !toYank.endsWith("\n")) toYank += "\n";
             setReg(register, toYank, toType);
@@ -2466,7 +2507,7 @@
         case "yank": {
           let clipboardText = "";
           if (selected && selected.length) {
-            let toYank = selected;
+            let toYank = exact || selected;
             let toType = this._lastSelType || "char";
             if (toType === "line" && !toYank.endsWith("\n")) toYank += "\n";
             setReg(register, toYank, toType);
@@ -2487,10 +2528,8 @@
         }
         case "change":
           if (selected && selected.length) {
-            setReg(register, selected, this._lastSelType || "char");
+            setReg(register, exact || selected, this._lastSelType || "char");
             this.insertReplacementText("");
-          } else {
-            Adapter.delete({});
           }
           this.modeAPI.setMode("insert");
           return;
@@ -2582,14 +2621,12 @@
           register: result.register,
         });
       }
-      this.selectByMotion(motion, times);
-      // The arrow-key motions select in Docs itself, which can happen without us seeing the text.
-      // Every other motion sets the selection here, so no selection means it found nothing.
-      const byKeys = /^(left|right|up|down|display_|line_|first_|last_|paragraph_|page_|half_page_)/;
-      if (!byKeys.test(motion.id) && !getSelectedText()) {
+      const found = this.selectForOperator(result);
+      if (found === false) {
         this._pendingInsertCmd = null;
         return;
       }
+      if (found === null) this.selectByMotion(motion, times);
       // Wait for Docs to apply the selection (selectionchange + mutation observers).
       await waitForDocsResponse();
       this.applyOperator(operator, result.register);
@@ -2597,7 +2634,7 @@
 
     async execOperatorSelf(result) {
       const { operator, count = 1 } = result;
-      this.selectWholeLines(count);
+      if (this.selectForOperator(result) === null) this.selectWholeLines(count);
       this._lastSelType = "line";
       if (operator === "change") {
         // 'cc' enters insert mode; track typed text for '.' replay.
@@ -2625,15 +2662,14 @@
         this.stub("operator_textobj");
         return;
       }
-      const ok = this.selectTextObject(textobj);
+      const ok = this.selectForOperator(result) ?? this.selectTextObject(textobj);
       if (!ok) {
         this.stub("operator_textobj:" + textobj.type);
         return;
       }
-      // Mark linewise for paragraph objects
-      if (textobj.type === "paragraph_inner" || textobj.type === "paragraph_around") {
-        this._lastSelType = "line";
-      } else this._lastSelType = "char";
+      if (!this._lastSelText) {
+        this._lastSelType = /^paragraph_/.test(textobj.type) ? "line" : "char";
+      }
       if (operator === "change") {
         // 'ci"', 'caw', etc. enter insert mode; track typed text for '.' replay.
         this.startInsert({
@@ -3975,6 +4011,7 @@
         }
         case "visual_yank": {
           this._lastSelType = (this.modeAPI.getMode() === "visualLine") ? "line" : "char";
+          this.selectVisualLines("yank");
           this.applyOperator("yank", result.register);
           this.modeAPI.setMode("normal");
           return;
@@ -3982,6 +4019,7 @@
         case "visual_delete":
         case "visual_delete_char": {
           this._lastSelType = (this.modeAPI.getMode() === "visualLine") ? "line" : "char";
+          this.selectVisualLines("delete");
           this.applyOperator("delete", result.register);
           this.modeAPI.setMode("normal");
           return;
@@ -3989,6 +4027,7 @@
         case "visual_change":
         case "visual_substitute": {
           this._lastSelType = (this.modeAPI.getMode() === "visualLine") ? "line" : "char";
+          this.selectVisualLines("change");
           this.applyOperator("change", result.register); /* applyOperator sets insert */
           return;
         }
@@ -4070,10 +4109,16 @@
           this.coreMotion("mark_line", 1, this.modeAPI.isVisual(), result.command.args);
           return;
         }
+        case "start_macro_recording":
+        case "play_macro":
+          this._vimMsg("Macros don't work in Google Docs. They do in every other field", true);
+          return;
         case "goto_prev_context":
           return this.execCommand("jump_prev_pos", result);
         case "open_command_line":
-          return this.modeAPI.openPrompt(":");
+          this.modeAPI.openPrompt(":");
+          if (this.modeAPI.isVisual()) await this.execCommand("exit_visual", result);
+          return;
         case "visual_join":
         case "visual_join_no_space": {
           const gap = id === "visual_join" ? " " : "";
@@ -4310,6 +4355,16 @@
 
     incDecNumber(delta) {
       const nav = this.nav;
+      const core = this.core();
+      if (core) {
+        let edit = null;
+        core.edit = (a, b, str) => (edit = { a, b, str });
+        core.commit = () => {};
+        if (!core.increment(delta)) return;
+        return this.applyEdits([edit]).then(() => {
+          this.nav.setCaretIndex(edit.a + edit.str.length - 1, false);
+        });
+      }
       const { sel, range } = nav.getSelAndRange();
       if (!sel || !range) return;
       // Count consecutive digits around caret
@@ -4427,158 +4482,43 @@
     }
 
     vimPatToRegExp(pat, flagsStr) {
-      // Translate Vim magic to JS RegExp. Shared logic with content.js but kept
-      // here for ex/substitute use without content.js flag parsing.
-      let js = "";
-      for (let i = 0; i < pat.length; i++) {
-        const ch = pat[i];
-        if (ch === "\\" && i + 1 < pat.length) {
-          const nxt = pat[i + 1];
-          if (
-            nxt === "c" || nxt === "C" || nxt === "v" || nxt === "V" || nxt === "m" || nxt === "M"
-          ) {
-            i++;
-            continue;
-          }
-          if (nxt === "<") {
-            js += "\\b(?=\\w)";
-            i++;
-            continue;
-          }
-          if (nxt === ">") {
-            js += "\\b";
-            i++;
-            continue;
-          }
-          if ("+?|(){}".indexOf(nxt) !== -1) {
-            js += nxt;
-            i++;
-            continue;
-          }
-          if (".*[]^$\\".indexOf(nxt) !== -1) {
-            js += "\\" + nxt;
-            i++;
-            continue;
-          }
-          js += nxt;
-          i++;
-          continue;
-        }
-        if ("+?|(){}".indexOf(ch) !== -1) {
-          js += "\\" + ch;
-          continue;
-        }
-        js += ch;
-      }
-      const flags = this._regFlagsToJS(flagsStr);
-      try {
-        return new RegExp(js, flags ? flags + "g" : "g");
-      } catch (_) {
-        return new RegExp(this._escapeRegExp(pat), flags ? flags + "g" : "g");
-      }
+      return VimCore.compile(pat, /i/.test(flagsStr || ""));
     }
 
-    exSubstitute(opts) {
-      try {
-        const pat = String(opts.pat || "");
-        const rep = String(opts.rep || "");
-        const range = String(opts.range || "");
-        const doGlobal = !!opts.global;
-        const flagsStr = String(opts.flags || "");
-        const ignore = flagsStr.indexOf("i") !== -1;
-        // Build regex for the pattern
-        const savedIgnore = this._searchIgnoreCase;
-        if (ignore) this._searchIgnoreCase = true;
-        const re = this.vimPatToRegExp(pat, ignore ? "i" : "");
-        if (ignore) this._searchIgnoreCase = savedIgnore;
-
-        const text = this.nav.extractDocumentText();
-        if (!text) {
-          this._vimMsg("E486: Pattern not found: " + pat, true);
-          return;
+    // Makes several edits, last one first so that earlier offsets stay right. Each replaces only its
+    // own characters: rewriting more would strip formatting, links and images. Stops as soon as the
+    // document isn't what it should be.
+    async applyEdits(edits) {
+      const read = () => {
+        this.nav.invalidateCaches();
+        return this.nav.extractDocumentText().replace(/\n$/, "");
+      };
+      let text = read();
+      for (const { a, b, str } of [...edits].sort((x, y) => y.a - x.a)) {
+        const want = text.slice(0, a) + str + text.slice(b);
+        this.nav.setCaretIndex(a, false);
+        if (b > a) this.nav.setCaretIndex(b, true);
+        await waitForDocsResponse();
+        this.insertReplacementText(str);
+        for (let i = 0; i < 50 && read() !== want; i++) await sleep(10);
+        text = read();
+        if (text !== want) {
+          this._vimMsg("Stopped: Google Docs didn't apply the change. Undo with u", true);
+          return false;
         }
+      }
+      return true;
+    }
 
-        // Determine range: "%" = whole file; "a,b" = lines; "" or current line not yet scoped — do whole file for now
-        let scopeStart = 0, scopeEnd = text.length;
-        if (range && range !== "%") {
-          const m = /^([0-9]+),([0-9]+)$/.exec(range);
-          if (m) {
-            const sLine = Math.max(1, parseInt(m[1], 10));
-            const eLine = Math.max(1, parseInt(m[2], 10));
-            scopeStart = this.lineToIndex(sLine);
-            scopeEnd = this.lineToIndex(eLine + 1); // exclusive next line start
-          } else if (/^[0-9]+$/.test(range)) {
-            const n = Math.max(1, parseInt(range, 10));
-            scopeStart = this.lineToIndex(n);
-            scopeEnd = this.lineToIndex(n + 1);
-          }
-        }
-
-        const slice = text.slice(scopeStart, scopeEnd);
-        // Translate Vim replacement escapes: \& \0 whole match, \1..\9 groups, \n newline, \r newline
-        const jsRep = rep.replace(/\\n/g, "\n").replace(/\\r/g, "\n");
-
-        let count = 0;
-        const replacer = function () {
-          count++;
-          const args = Array.prototype.slice.call(arguments);
-          const match = args[0];
-          const groups = args.slice(1, -2); // last 2 are offset, string
-          // Handle Vim groups \& \0 \1 etc in the replacement
-          let out = jsRep;
-          out = out.replace(/\\&/g, match).replace(/\\0/g, match);
-          for (let g = 1; g <= 9; g++) {
-            const gv = groups[g - 1] || "";
-            out = out.split("\\" + g).join(gv);
-          }
-          out = out.replace(/\\n/g, "\n");
-          return out;
-        };
-
-        let next;
-        if (doGlobal) next = slice.replace(re, replacer);
-        else {
-          // Only first occurrence: create non-global regex
-          const re1 = new RegExp(re.source, re.flags.replace("g", ""));
-          let once = 0;
-          next = slice.replace(re1, function () {
-            once++;
-            count = once;
-            const args = Array.prototype.slice.call(arguments);
-            const match = args[0];
-            const groups = args.slice(1, -2);
-            let out = jsRep;
-            out = out.replace(/\\&/g, match).replace(/\\0/g, match);
-            for (let g = 1; g <= 9; g++) {
-              const gv = groups[g - 1] || "";
-              out = out.split("\\" + g).join(gv);
-            }
-            return out;
-          });
-        }
-
-        if (count === 0) {
-          this._vimMsg("E486: Pattern not found: " + pat, true);
-          return;
-        }
-
-        // Apply by selecting scope and replacing
-        this.pushChangePosition();
-        this._recordJumpBeforeMove();
-        this.nav.setCaretIndex(scopeStart, false);
-        this.nav.setCaretIndex(scopeEnd, true);
-        this.insertReplacementText(next);
-        const lines = range === "%" ? " lines" : "";
-        this._vimMsg(
-          count + " substitution" + (count === 1 ? "" : "s") + " on " +
-            (range === "%" ? "every" : "1") + " line" + (count === 1 ? "" : "s"),
-          false,
-        );
-        this.setLastChange({ type: "command", id: "substitute", count: count });
-      } catch (_) {
-        try {
-          this._vimMsg("E486: Pattern not found", true);
-        } catch (_) {}
+    async exSubstitute({ pat, rep, range, global, flags }) {
+      const core = this.core();
+      if (!core) return this._vimMsg("Turn on Braille support in Docs to use :s", true);
+      const edits = core.substituteEdits({ pat, rep, range, global, ignorecase: /i/.test(flags || "") });
+      if (!edits.length) return this._vimMsg("Pattern not found: " + pat, true);
+      this.pushChangePosition();
+      this._recordJumpBeforeMove();
+      if (await this.applyEdits(edits)) {
+        this._vimMsg(`${edits.length} substitution${edits.length === 1 ? "" : "s"}`, false);
       }
     }
 
@@ -4597,31 +4537,17 @@
       }
     }
 
-    exGlobalDelete(pat) {
-      try {
-        const text = this.nav.extractDocumentText();
-        if (!text) return;
-        const re = this.vimPatToRegExp(pat, "");
-        const lines = text.split("\n");
-        let del = 0;
-        for (let i = lines.length - 1; i >= 0; i--) {
-          re.lastIndex = 0;
-          if (re.test(lines[i])) {
-            lines.splice(i, 1);
-            del++;
-          }
-        }
-        if (del === 0) {
-          this._vimMsg("E486: Pattern not found: " + pat, true);
-          return;
-        }
-        this.pushChangePosition();
-        this.nav.setCaretIndex(0, false);
-        // Select all
-        this.nav.setCaretIndex(text.length, true);
-        this.insertReplacementText(lines.join("\n"));
-        this._vimMsg(del + " fewer lines", false);
-      } catch (_) {}
+    async exGlobalDelete(pat) {
+      const core = this.core();
+      if (!core) return this._vimMsg("Turn on Braille support in Docs to use :g", true);
+      const edits = core.globalDeleteEdits(pat);
+      if (!edits.length) return this._vimMsg("Pattern not found: " + pat, true);
+      this.pushChangePosition();
+      const count = core.T.lineCount();
+      if (await this.applyEdits(edits)) {
+        const d = count - this.core().T.lineCount();
+        this._vimMsg(`${d} fewer line${d === 1 ? "" : "s"}`, false);
+      }
     }
 
     exSetOption(key, val, bang, amp) {
@@ -4686,26 +4612,12 @@
       } catch (_) {}
     }
 
-    exSort(args) {
-      try {
-        const text = this.nav.extractDocumentText();
-        if (!text) return;
-        const lines = text.split("\n");
-        const rev = /\b!/.test(String(args || ""));
-        const ign = /\bi\b/.test(String(args || ""));
-        lines.sort(function (a, b) {
-          const aa = ign ? a.toLowerCase() : a;
-          const bb = ign ? b.toLowerCase() : b;
-          if (aa < bb) return rev ? 1 : -1;
-          if (aa > bb) return rev ? -1 : 1;
-          return 0;
-        });
-        this.pushChangePosition();
-        this.nav.setCaretIndex(0, false);
-        this.nav.setCaretIndex(text.length, true);
-        this.insertReplacementText(lines.join("\n"));
-        this._vimMsg("sorted", false);
-      } catch (_) {}
+    async exSort(args) {
+      const core = this.core();
+      if (!core) return this._vimMsg("Turn on Braille support in Docs to use :sort", true);
+      const edits = core.sortEdits(String(args || ""));
+      this.pushChangePosition();
+      if (await this.applyEdits(edits)) this._vimMsg("sorted", false);
     }
 
     // Search as operator motion: delete/change/yank to match (d/pat, c/pat, y/pat)

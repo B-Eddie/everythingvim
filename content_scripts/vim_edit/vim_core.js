@@ -952,11 +952,38 @@
     // ---- search ----
 
     compile(pattern, forceIgnore) {
-      const ignore = forceIgnore ?? !/\p{Lu}/u.test(pattern);
+      return VimCore.compile(pattern, forceIgnore ?? !/\p{Lu}/u.test(pattern));
+    }
+
+    // Vim's default ("magic") patterns: + ? | ( ) { } are plain characters unless escaped.
+    static compile(pattern, ignoreCase) {
+      let ignore = ignoreCase, out = "";
+      for (let i = 0; i < pattern.length; i++) {
+        const c = pattern[i];
+        if (c === "[") {
+          const end = pattern.indexOf("]", i + (pattern[i + 1] === "^" ? 3 : 2));
+          if (end < 0) out += "\\[";
+          else {
+            out += pattern.slice(i, end + 1).replace(/(?!^)\[/g, "\\[");
+            i = end;
+          }
+        } else if (c !== "\\") out += /[+?|(){}\]\/]/.test(c) ? "\\" + c : c;
+        else {
+          const n = pattern[++i];
+          if (n == null) out += "\\\\";
+          else if (n === "c" || n === "C") ignore = n === "c";
+          else if (n === "<") out += "\\b(?=\\w)";
+          else if (n === ">") out += "\\b(?<=\\w)";
+          else if (n === "=") out += "?";
+          else if (/[+?|(){}]/.test(n)) out += n;
+          else if (/[dDsSwWnt1-9]/.test(n)) out += "\\" + n;
+          else if (n === "a") out += "[A-Za-z]";
+          else out += /[.*[\]^$\\/]/.test(n) ? "\\" + n : n;
+        }
+      }
       const flags = "gmu" + (ignore ? "i" : "");
       try {
-        // Vim spells word boundaries and "one or more" differently.
-        return new RegExp(pattern.replace(/\\[<>]/g, "\\b").replace(/\\\+/g, "+"), flags);
+        return new RegExp(out, flags);
       } catch (_) {
         return new RegExp(pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), flags);
       }
@@ -1356,6 +1383,10 @@
 
     // ---- visual mode ----
 
+    selectedLines() {
+      const { a, b, line } = this.visualRange();
+      return [this.T.lineNo(a), this.T.lineNo(line ? b : Math.max(a, b - 1))];
+    }
     visualRange() {
       const { T, st } = this;
       let a = Math.min(st.anchor, this.p), b = Math.max(st.anchor, this.p);
@@ -1826,6 +1857,10 @@
         }
         case "open_command_line":
           this.host.openPrompt?.(":");
+          if (this.isVisual()) {
+            this.leaveVisual();
+            this.commit(this.T.clamp(this.p));
+          }
           return;
         case "search_forward":
         case "search_backward":
@@ -2003,33 +2038,110 @@
       this.recordJump();
       this.commit(this.T.bol(this.T.lineStart(Math.max(0, n - 1))));
     }
-    exSubstitute({ pat, rep, range, global, ignorecase }) {
-      if (!this.begin()) return;
+    // The replacement of ":s": & and \0 are the match, \1 to \9 the groups, \n and \r a line break.
+    static expand(rep, m) {
+      return rep.replace(/\\(.)|&/gs, (all, c) =>
+        all === "&"
+          ? m[0]
+          : /\d/.test(c)
+          ? (typeof m[c] === "string" ? m[c] : "")
+          : { n: "\n", r: "\n", t: "\t" }[c] ?? c);
+    }
+    static sortLines(lines, flags) {
+      const num = (l) => parseFloat(/-?\d+(\.\d+)?/.exec(l)?.[0] ?? "-Infinity");
+      let out = [...lines].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+      if (/n/.test(flags)) out = [...lines].sort((a, b) => num(a) - num(b) || 0);
+      if (/i/.test(flags)) out = [...lines].sort((a, b) => a.localeCompare(b));
+      if (/u/.test(flags)) out = [...new Set(out)];
+      return /!/.test(flags) ? out.reverse() : out;
+    }
+    // The first and last line of "%", "3", "2,5", ".,$", ".,+3" or "'a,'b".
+    lineRange(range, whole = false) {
+      const { T } = this, last = T.lineCount() - 1, here = T.lineNo(this.p);
+      if (range === "%" || !range && whole) return [0, last];
+      const line = (address) => {
+        const m = /^(\d+|\.|\$|'.)?([+-]\d*)?$/.exec(address.trim());
+        if (!m) return NaN;
+        const mark = m[1]?.[0] === "'" ? this.st.marks[m[1][1]] : null;
+        const base = !m[1] || m[1] === "."
+          ? here
+          : m[1] === "$"
+          ? last
+          : mark != null
+          ? T.lineNo(mark)
+          : parseInt(m[1], 10) - 1;
+        const by = m[2] ? (/\d/.test(m[2]) ? parseInt(m[2], 10) : m[2] === "+" ? 1 : -1) : 0;
+        return Math.max(0, Math.min(last, base + by));
+      };
+      const [x, y] = String(range || ".").split(",").map(line);
+      return [Math.min(x, y ?? x), Math.max(x, y ?? x)];
+    }
+
+    // What the ":" commands change, as separate edits so that the text between keeps its formatting.
+    substituteEdits({ pat, rep, range, global, ignorecase }) {
       const { T } = this;
-      const last = T.lineCount() - 1;
-      let from = T.lineNo(this.p), to = from;
-      if (range === "%") [from, to] = [0, last];
-      else if (range) {
-        const [x, y] = range.split(",").map((v) => parseInt(v, 10) - 1);
-        from = x;
-        to = y ?? x;
+      const re = this.compile(String(pat || ""), !!ignorecase);
+      const [from, to] = this.lineRange(range);
+      const edits = [];
+      for (let no = from; no <= to; no++) {
+        const start = T.lineStart(no);
+        for (const m of T.t.slice(start, T.le(start)).matchAll(re)) {
+          const a = start + m.index;
+          edits.push({ a, b: a + m[0].length, str: VimCore.expand(String(rep || ""), m) });
+          if (!global) break;
+        }
       }
-      const a = T.lineStart(Math.max(0, from)), b = T.le(T.lineStart(Math.min(last, to)));
-      const re = this.compile(pat, !!ignorecase);
-      const one = global ? re : new RegExp(re.source, re.flags.replace("g", ""));
-      let hits = 0, lastLine = from;
-      const out = T.t.slice(a, b).split("\n").map((l, i) =>
-        l.replace(one, (...m) => {
-          hits++;
-          lastLine = from + i;
-          return rep.replace(/\\n/g, "\n").replace(/&/g, m[0]);
-        })
-      ).join("\n");
-      if (!hits) return this.host.message?.("Pattern not found: " + pat, true);
+      return edits;
+    }
+    globalDeleteEdits(pattern) {
+      const { T } = this;
+      const re = new RegExp(this.compile(pattern, false).source, "u");
+      const gone = [], edits = [];
+      for (let no = 0; no < T.lineCount(); no++) {
+        gone.push(re.test(T.t.slice(T.lineStart(no), T.le(T.lineStart(no)))));
+      }
+      for (let no = 0; no < gone.length; no++) {
+        if (!gone[no]) continue;
+        const first = no;
+        while (gone[no + 1]) no++;
+        const a = T.lineStart(first), b = T.le(T.lineStart(no));
+        edits.push({ a: b < T.n ? a : Math.max(0, a - 1), b: b < T.n ? b + 1 : b, str: "" });
+      }
+      return edits;
+    }
+    sortEdits(flags) {
+      const { T } = this;
+      const lines = T.t.split("\n"), sorted = VimCore.sortLines(lines, flags), edits = [];
+      lines.forEach((line, no) => {
+        const a = T.lineStart(no);
+        if (no >= sorted.length) edits.push({ a: a - 1, b: a + line.length, str: "" });
+        else if (sorted[no] !== line) edits.push({ a, b: a + line.length, str: sorted[no] });
+      });
+      return edits;
+    }
+    applyEdits(edits, message) {
       this.undoPos = this.p;
-      this.edit(a, b, out);
-      this.commit(this.T.bol(this.T.lineStart(lastLine)));
-      this.host.message?.(`${hits} substitution${hits === 1 ? "" : "s"}`);
+      const first = edits[0].a, last = edits.at(-1);
+      let caret = last.a;
+      for (const { a, b, str } of edits.slice(0, -1)) caret += str.length - (b - a);
+      if (this.s.plain) {
+        // No formatting to keep, so one edit does it.
+        let out = "", at = first;
+        for (const { a, b, str } of edits) {
+          out += this.T.t.slice(at, a) + str;
+          at = b;
+        }
+        this.edit(first, last.b, out);
+      } else for (const { a, b, str } of [...edits].reverse()) this.edit(a, b, str);
+      this.commit(this.T.bol(Math.min(caret, this.T.n)));
+      this.host.message?.(message);
+    }
+
+    exSubstitute(opts) {
+      if (!this.begin()) return;
+      const edits = this.substituteEdits(opts);
+      if (!edits.length) return this.host.message?.("Pattern not found: " + opts.pat, true);
+      this.applyEdits(edits, `${edits.length} substitution${edits.length === 1 ? "" : "s"}`);
     }
   }
 

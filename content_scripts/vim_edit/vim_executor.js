@@ -114,6 +114,7 @@
   // ---- <textarea> and <input> ----
 
   class InputSurface {
+    plain = true;
     constructor(el) {
       this.el = el;
       this.singleLine = el.tagName === "INPUT";
@@ -768,32 +769,19 @@
       this.host.message(text || "No jumps");
     }
     exGlobalDelete(pattern) {
-      this.exRewrite((lines) => {
-        const re = new RegExp(this.compile(pattern).source, "u");
-        return lines.filter((l) => !re.test(l));
-      });
+      if (!this.begin()) return;
+      const edits = this.globalDeleteEdits(pattern);
+      const count = this.T.lineCount();
+      if (!edits.length) return this.host.message("Pattern not found: " + pattern, true);
+      this.applyEdits(edits, "");
+      const d = count - this.T.lineCount();
+      this.host.message(`${d} fewer line${d === 1 ? "" : "s"}`);
     }
     exSort(args) {
-      const flags = String(args || "");
-      this.exRewrite((lines) => {
-        const num = (l) => parseFloat(/-?\d+(\.\d+)?/.exec(l)?.[0] ?? "-Infinity");
-        let out = [...lines].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-        if (/n/.test(flags)) out = [...lines].sort((a, b) => num(a) - num(b) || 0);
-        if (/i/.test(flags)) out = [...lines].sort((a, b) => a.localeCompare(b));
-        if (/u/.test(flags)) out = [...new Set(out)];
-        return /!/.test(flags) ? out.reverse() : out;
-      });
-    }
-    exRewrite(f) {
       if (!this.begin()) return;
-      const before = this.T.t.split("\n");
-      const after = f(before);
-      if (after.join("\n") === this.T.t) return this.host.message("No change");
-      this.undoPos = this.p;
-      this.edit(0, this.T.n, after.join("\n"));
-      this.commit(this.T.bol(Math.min(this.p, this.T.n)));
-      const d = after.length - before.length;
-      this.host.message(d ? `${-d} fewer line${d === -1 ? "" : "s"}` : "Sorted");
+      const edits = this.sortEdits(String(args || ""));
+      if (edits.length) this.applyEdits(edits, "Sorted");
+      else this.host.message("Already sorted");
     }
     exSetOption() {
       this.host.message("Options aren't used in text fields", true);

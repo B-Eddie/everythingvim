@@ -157,6 +157,27 @@ test(":s, :g, :sort and :3", ta("b 1\na 1\nc 1"), async (p) => {
   await type(p, ":g/b/d<CR>");
   eq(await value(p), "a 2\n 2");
 });
+for (const [cmd, want] of [
+  [":s/\\(\\w\\+\\) \\(\\d\\)/\\2 \\1/", "1 foo a+b\nbar 2 a+b\nbaz 3 (x)"],
+  [":%s/\\d/<&>/g", "foo <1> a+b\nbar <2> a+b\nbaz <3> (x)"],
+  [":2,$s/ba/X/", "foo 1 a+b\nXr 2 a+b\nXz 3 (x)"],
+  [":.,+1s/a+b/c/", "foo 1 c\nbar 2 c\nbaz 3 (x)"],
+  [":$s/(x)/y/", "foo 1 a+b\nbar 2 a+b\nbaz 3 y"],
+  [":%s/\\<ba./b/", "foo 1 a+b\nb 2 a+b\nb 3 (x)"],
+  ["Vj:s/ .*//", "foo\nbar\nbaz 3 (x)"],
+  [":s/1/a\\/b/", "foo a/b a+b\nbar 2 a+b\nbaz 3 (x)"],
+  [":s/o/\\r/", "f\no 1 a+b\nbar 2 a+b\nbaz 3 (x)"],
+  [":g/ba/d", "foo 1 a+b"],
+  [":sort!", "foo 1 a+b\nbaz 3 (x)\nbar 2 a+b"],
+]) {
+  test(`command ${cmd}`, ta("foo 1 a+b\nbar 2 a+b\nbaz 3 (x)"), async (p) => {
+    await normal(p);
+    await type(p, cmd + "<CR>");
+    eq(await value(p), want);
+    await type(p, "u");
+    eq(await value(p), "foo 1 a+b\nbar 2 a+b\nbaz 3 (x)");
+  });
+}
 test("d/ deletes up to a match", ta("one two three"), async (p) => {
   await normal(p);
   await type(p, "d/three<CR>");
@@ -246,6 +267,11 @@ test("rich text keeps links and bold on neighbouring text", rich("<div>one <b>tw
   await start(p);
   await type(p, "<Esc>dw");
   eq(await p.$eval("#e", (e) => [!!e.querySelector("b"), !!e.querySelector("a"), e.innerText]), [true, true, "two three"]);
+});
+test(":s in rich text keeps formatting", rich("<div>one <b>two</b> <a href=x>three</a></div><div>one</div>"), async (p) => {
+  await start(p);
+  await type(p, "<Esc>:%s/one/1/<CR>");
+  eq(await p.$eval("#e", (e) => [!!e.querySelector("b"), !!e.querySelector("a"), e.innerText.replace(/\u00a0/g, " ")]), [true, true, "1 two three\n1"]);
 });
 test("undo in rich text restores the link", rich("<div>go <a href=x>here</a> now</div><div>b</div>"), async (p) => {
   await start(p);

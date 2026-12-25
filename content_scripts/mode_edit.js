@@ -174,6 +174,16 @@
     } catch (_) {}
   }
 
+  // The selected lines, for ":" in visual mode. Vim shows '<,'> here; numbers are clearer.
+  function visualLines() {
+    try {
+      const lines = activeExecutor()?.selectedLines();
+      return lines ? `${lines[0] + 1},${lines[1] + 1}` : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
   function docsOpenCmdline(type, initialText) {
     try {
       const seed = initialText != null ? String(initialText) : "";
@@ -345,7 +355,8 @@
       for (; i < s.length; i++) {
         const ch = s[i];
         if (esc) {
-          parts[idx] += ch;
+          // Only an escaped delimiter loses its backslash. The rest belong to the pattern.
+          parts[idx] += ch === delim ? ch : "\\" + ch;
           esc = false;
           continue;
         }
@@ -370,8 +381,9 @@
     // ":[range]s/pat/rep/[g][i][c]" and ":%s/..."
     let rangePart = "";
     let restAfterRange = t;
-    const pr = /^(%|[0-9]+(?:,[0-9]+)?)\s*(.*)$/.exec(t);
-    if (pr && /^(%|[0-9])/.test(pr[1]) && /^s[^a-zA-Z0-9]/.test(pr[2])) {
+    const address = "(?:\\d+|\\.|\\$|'[a-z<>])?(?:[+-]\\d*)?";
+    const pr = new RegExp(`^(%|${address}(?:,${address})?)\\s*(s[^a-zA-Z0-9].*)$`).exec(t);
+    if (pr?.[1]) {
       rangePart = pr[1];
       restAfterRange = pr[2];
     }
@@ -521,7 +533,7 @@
     }
     if (isBase("sort", "sort")) {
       try {
-        if (ex && ex.exSort) ex.exSort(args);
+        if (ex && ex.exSort) ex.exSort((bang ? "!" : "") + args);
       } catch (_) {}
       try {
         scheduleDocsCaretSolidWhileMoving();
@@ -3296,7 +3308,8 @@
     // ":", "/", "?" open the command line from normal/visual (never insert).
     if (token === ":" && (mode === "normal" || mode === "visual" || mode === "visualLine")) {
       suppress(e);
-      docsOpenCmdline(":");
+      if (mode === "normal") docsOpenCmdline(":");
+      else runExec({ kind: "command", command: { id: "open_command_line" } });
       return;
     }
     if ((token === "/" || token === "?") && mode !== "insert") {
@@ -4368,7 +4381,7 @@
           docsShowMessage("This editor refused the change. Press Esc to edit in a pop-up instead", true);
           setMode("insert");
         },
-        openPrompt: (type) => docsOpenCmdline(type, mode.startsWith("visual") && type === ":" ? "" : undefined),
+        openPrompt: (type) => docsOpenCmdline(type, mode.startsWith("visual") && type === ":" ? visualLines() : undefined),
         // A copy event works on insecure pages too, and unlike a helper frame never moves focus.
         copy: (text) => {
           const onCopy = (event) => {
