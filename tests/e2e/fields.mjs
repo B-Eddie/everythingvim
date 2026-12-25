@@ -25,6 +25,20 @@ const ta = (text, attrs = "") => `<textarea id=e rows=8 cols=60 ${attrs}>\n${tex
 const mode = (p) =>
   p.evaluate(() => document.querySelector("[data-everythingvim-indicator]")?.textContent);
 
+for (const keys of ["dd", "ggVjd", "J", "jddp"]) {
+  test(
+    `${keys} in rich text leaves no styles behind`,
+    "<style>#e{font:16px Arial;color:#222}#e p{margin:4px}</style>" +
+      "<div id=e contenteditable><p>one two</p><p>four <b>five</b></p><p>six</p></div>",
+    async (p) => {
+      await p.focus("#e");
+      await p.evaluate(() => getSelection().setPosition(e.firstChild.firstChild, 0));
+      await type(p, "<Esc>" + keys, 20);
+      await new Promise((r) => setTimeout(r, 80));
+      eq(await p.$eval("#e", (e) => /style|span/.test(e.innerHTML)), false);
+    },
+  );
+}
 for (const t of ["text", "search", "url", "tel", "password"]) {
   test(`input type=${t}`, `<input id=e type=${t} value="foo bar">`, async (p) => {
     await normal(p);

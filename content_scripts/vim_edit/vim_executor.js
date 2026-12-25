@@ -76,11 +76,28 @@
     return done ? start + data.length : start;
   }
 
+  // When it joins blocks, Chrome writes out the styles that the text had. Our hidden caret must not
+  // be one of them, or "caret-color: transparent" ends up in the person's email.
+  function withoutHiddenCaret(edit) {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    if (el?.style?.caretColor !== "transparent") return edit();
+    el.style.caretColor = "";
+    if (!el.getAttribute("style")) el.removeAttribute("style");
+    try {
+      return edit();
+    } finally {
+      el.style.caretColor = "transparent";
+    }
+  }
+
   function editSelection(str) {
     try {
-      return str
-        ? document.execCommand("insertText", false, str)
-        : document.execCommand("delete", false, null);
+      return withoutHiddenCaret(() =>
+        str
+          ? document.execCommand("insertText", false, str)
+          : document.execCommand("delete", false, null)
+      );
     } catch (_) {
       return false;
     }
@@ -95,7 +112,8 @@
     let ok = true;
     for (const part of str.split(/(\n)/)) {
       if (part === "\n") {
-        ok = document.execCommand("insertParagraph") || editSelection("\n");
+        ok = withoutHiddenCaret(() => document.execCommand("insertParagraph")) ||
+          editSelection("\n");
       } else if (part) ok = editSelection(part);
     }
     return ok;
@@ -596,7 +614,12 @@
       newline: (el) => el.dispatchEvent(pasteEvent("\n", "<p></p><p></p>")),
     },
     quill: viaCommands,
-    tinymce: viaCommands,
+    // TinyMCE cleans up after a join when it handles Backspace itself.
+    tinymce: {
+      ...viaCommands,
+      backspaceJoins: true,
+      erase: (el) => el.dispatchEvent(keyEvent("Backspace", 8)) && editSelection(""),
+    },
     lexical: viaInputEvents,
     // Slate leaves single letters to the browser, and Firefox then announces them a second time.
     // It always inserts a replacement itself.
@@ -821,6 +844,12 @@
 
   window.createVimExecutor = (modeAPI) => new Executor(modeAPI);
   // Reused by the overlay when it writes text back.
-  window.__everythingVimInput = { commitInputValue, spliceInput, fireInputEvents, fireBeforeInput };
+  window.__everythingVimInput = {
+    commitInputValue,
+    spliceInput,
+    fireInputEvents,
+    fireBeforeInput,
+    pasteEvent,
+  };
   globalThis.__everythingVimSurfaces = { InputSurface, RichSurface };
 })();

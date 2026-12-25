@@ -4106,7 +4106,24 @@
     }
   }
 
-  function closeOverlay(commit) {
+  // Some editors ignore the browser's editing commands but do handle a paste.
+  async function pasteOverlayText(target, kind, text) {
+    try {
+      target.focus({ preventScroll: true });
+      getSelection().selectAllChildren(target);
+      document.dispatchEvent(new Event("selectionchange"));
+      if (target.dispatchEvent(overlayInput().pasteEvent(text))) return false;
+      const plain = (s) => s.replace(/\u00a0/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+      for (let i = 0; i < 20; i++) {
+        if (plain(readOriginalText(target, kind)) === plain(text)) return true;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async function closeOverlay(commit) {
+    if (overlayCommitting) return;
     let text = "";
     try {
       if (commit && overlayArea) text = overlayArea.value;
@@ -4120,7 +4137,8 @@
       if (unchanged) {
         overlayCommitting = true;
         try {
-          saved = commitOverlayText(target, kind, text);
+          saved = commitOverlayText(target, kind, text) ||
+            (target.isContentEditable && await pasteOverlayText(target, kind, text));
         } finally {
           overlayCommitting = false;
         }
