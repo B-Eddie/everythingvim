@@ -1,5 +1,5 @@
 //
-// Everything Vim — unified vim editing for any place that requires typing.
+// Vim Everywhere — unified vim editing for any place that requires typing.
 //
 // Embeds the Vim-For-Textarea engine (parser + direct-manipulation executor)
 // and the Vim-For-Docs engine (synthetic-key executor for Google Docs canvas)
@@ -393,7 +393,7 @@
         const flags = String(real.flags || "").toLowerCase();
         try {
           if (ex && ex.exSubstitute) {
-            ex.exSubstitute({
+            whileDocsWorksOn(ex.exSubstitute({
               pat: real.pat,
               rep: real.rep,
               range: rangePart || "",
@@ -401,7 +401,7 @@
               ignorecase: flags.indexOf("i") !== -1,
               confirm: flags.indexOf("c") !== -1,
               flags,
-            });
+            }));
             try {
               scheduleDocsCaretSolidWhileMoving();
             } catch (_) {}
@@ -417,7 +417,7 @@
     const gm = /^\s*g([^\w\s])(.+)\1\s*(d(?:elete)?)?\s*$/.exec(t);
     if (gm) {
       try {
-        if (ex && ex.exGlobalDelete) ex.exGlobalDelete(gm[2]);
+        if (ex && ex.exGlobalDelete) whileDocsWorksOn(ex.exGlobalDelete(gm[2]));
         try {
           scheduleDocsCaretSolidWhileMoving();
         } catch (_) {}
@@ -533,7 +533,7 @@
     }
     if (isBase("sort", "sort")) {
       try {
-        if (ex && ex.exSort) ex.exSort((bang ? "!" : "") + args);
+        if (ex && ex.exSort) whileDocsWorksOn(ex.exSort((bang ? "!" : "") + args));
       } catch (_) {}
       try {
         scheduleDocsCaretSolidWhileMoving();
@@ -589,14 +589,14 @@
         docsPendingOperatorCmdline = null;
         if (ex && typeof ex.searchOperatorPending === "function" && pending && pending.operator) {
           // Operator-pending search: "d/pat<CR>" deletes to the match.
-          ex.searchOperatorPending(
+          whileDocsWorksOn(ex.searchOperatorPending(
             pending.operator,
             patForSearch,
             dir,
             pending.count,
             pending.register,
             forceIgnore,
-          );
+          ));
         } else if (ex && ex._searchFindAndMove) {
           if (forceIgnore != null) ex._searchIgnoreCaseOverride = forceIgnore;
           ex._searchFindAndMove(patForSearch, dir, 1, false);
@@ -785,7 +785,7 @@
     } catch (_) {}
   }
 
-  function passthroughDocs() {
+  function _passthroughDocs() {
     try {
       if (parser) parser.reset();
     } catch (_) {}
@@ -1811,7 +1811,12 @@
         const rects = range.getClientRects();
         const box = rects[rects.length - 1];
         if (box?.height) {
-          return { left: box.left, top: box.top, height: box.height, width: Math.max(2, box.width) };
+          return {
+            left: box.left,
+            top: box.top,
+            height: box.height,
+            width: Math.max(2, box.width),
+          };
         }
         range.collapse(true);
       }
@@ -1821,8 +1826,9 @@
       const width = measureCharWidth(element, " ") || fontSize / 2;
       if (box?.height) return { left: box.left, top: box.top, height: box.height, width };
       const child = node.nodeType === 1 ? node.childNodes[offset] : null;
-      const outer = (child?.nodeType === 1 && child.getBoundingClientRect().height ? child : element)
-        .getBoundingClientRect();
+      const outer =
+        (child?.nodeType === 1 && child.getBoundingClientRect().height ? child : element)
+          .getBoundingClientRect();
       const own = child?.nodeType === 1 && child.getBoundingClientRect().height;
       return {
         left: outer.left + (own ? 0 : parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth)),
@@ -2109,7 +2115,7 @@
     }
   }
 
-  function docsCaretHeight(caret, wrapper) {
+  function docsCaretHeight(caret, _wrapper) {
     let h = 0;
     try {
       h = parseFloat((caret.style.height || "").slice(0, -2));
@@ -2756,6 +2762,50 @@
     return isGoogleDocs() ? docsExecutor || executor : executor;
   }
 
+  function fieldHasSelection() {
+    try {
+      const el = findEditor();
+      if (el && el.selectionStart != null) return el.selectionStart !== el.selectionEnd;
+      return !getSelection().isCollapsed;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Google Docs applies changes a moment after we ask for them. Keys pressed meanwhile wait here,
+  // so that "cwfoo" typed quickly still changes the word before "foo" goes in.
+  let docsWorking = 0;
+  const docsHeldKeys = [];
+  function whileDocsWorks(promise) {
+    if (!isGoogleDocs()) return;
+    docsWorking++;
+    const done = () => {
+      docsWorking--;
+      while (!docsWorking && docsHeldKeys.length) handleDocsKey(docsHeldKeys.shift());
+    };
+    promise.then(done, done);
+  }
+  function whileDocsWorksOn(result) {
+    if (result?.then) whileDocsWorks(result);
+  }
+  function holdDocsKey(e, token) {
+    suppress(e);
+    markSuppressed(e);
+    const { key, code, keyCode, ctrlKey, altKey, metaKey, shiftKey, target } = e;
+    const nothing = () => {};
+    docsHeldKeys.push({
+      ...{ key, code, keyCode, ctrlKey, altKey, metaKey, shiftKey, target, token },
+      type: "keydown",
+      isTrusted: true,
+      held: true,
+      composedPath: () => [target],
+      getModifierState: () => false,
+      preventDefault: nothing,
+      stopPropagation: nothing,
+      stopImmediatePropagation: nothing,
+    });
+  }
+
   function runExec(result) {
     const ex = activeExecutor();
     if (!ex) return;
@@ -2777,9 +2827,10 @@
     } catch (_) {}
     // Docs executor is async (waits for Docs round-trip); textarea is sync.
     if (out && typeof out.then === "function") {
+      whileDocsWorks(out);
       out.catch((err) => {
         try {
-          if (window.__VIM_DEBUG__) console.error("[Everything Vim] exec error", err);
+          if (window.__VIM_DEBUG__) console.error("[Vim Everywhere] exec error", err);
         } catch (_) {}
       });
     }
@@ -2816,9 +2867,7 @@
         for (let node = el; node; node = node.parentElement) {
           const page = node === document.scrollingElement || node === document.documentElement;
           if (!page && !/auto|scroll/.test(getComputedStyle(node).overflowY)) continue;
-          const box = page
-            ? { top: 0, bottom: window.innerHeight }
-            : node.getBoundingClientRect();
+          const box = page ? { top: 0, bottom: window.innerHeight } : node.getBoundingClientRect();
           const by = caret.top < box.top
             ? caret.top - box.top - 4
             : Math.max(0, caret.top + caret.height - box.bottom + 4);
@@ -2968,11 +3017,11 @@
 
   // Key-decision tracing for site-specific diagnosis. Enable in the page
   // console with: window.__EVERYTHINGVIM_DEBUG_KEYS = 1
-  // then reproduce and read the [Everything Vim:keys] lines.
+  // then reproduce and read the [Vim Everywhere:keys] lines.
   function dkeys(...args) {
     try {
       if (window.__EVERYTHINGVIM_DEBUG_KEYS) {
-        console.log("[Everything Vim:keys]", ...args);
+        console.log("[Vim Everywhere:keys]", ...args);
       }
     } catch (_) {}
   }
@@ -3116,6 +3165,8 @@
             }
           } catch (_) {}
         }
+        // With text selected, Ctrl+C is copy everywhere but on a Mac.
+        if (token === "<C-C>" && fieldHasSelection()) return;
         const commandMeta = parser.commandMetaForToken && parser.commandMetaForToken(token);
         const commandStart = parser.isCommandBinding(token);
         const commandPending = parser.buffer && parser.buffer.length > 0;
@@ -3211,7 +3262,7 @@
       } catch (err) {
         try {
           if (window.__VIM_DEBUG__) {
-            console.error("[Everything Vim] parser error", err);
+            console.error("[Vim Everywhere] parser error", err);
           }
         } catch (_) {}
       }
@@ -3261,7 +3312,10 @@
         }
       }
     }).observe(document.documentElement, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ["class"],
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"],
     });
     attach();
   }
@@ -3288,8 +3342,12 @@
       } catch (_) {}
       return;
     }
-    const token = eventToToken(e);
+    const token = e.token || eventToToken(e);
     if (!token) return;
+    if (!e.held && !e.metaKey && (docsWorking || docsHeldKeys.length)) {
+      holdDocsKey(e, token);
+      return;
+    }
     // Cmdline mode owns the keyboard outright (even for "unbound" keys).
     if (docsCmdline) {
       docsHandleCmdlineKeydown(e, token);
@@ -3319,6 +3377,7 @@
     }
 
     if (mode === "insert") {
+      if (token === "<C-C>" && docsExecutor?.getSelectedText()) return; // copying, not leaving
       if (
         token === "<ESC>" ||
         token === "<C-C>" ||
@@ -3327,7 +3386,7 @@
         suppress(e);
         try {
           if (docsExecutor && docsExecutor.finishInsert) {
-            docsExecutor.finishInsert(insertOps);
+            whileDocsWorks(docsExecutor.finishInsert(insertOps));
           }
         } catch (_) {}
         resetInsertOps();
@@ -3423,6 +3482,7 @@
         });
         return;
       }
+      if (e.held) docsExecutor.typeKey(e.key);
       return; // let Docs type
     }
 
@@ -3496,7 +3556,7 @@
       }
     } catch (err) {
       try {
-        if (window.__VIM_DEBUG__) console.error("[Everything Vim:Docs] error", err);
+        if (window.__VIM_DEBUG__) console.error("[Vim Everywhere:Docs] error", err);
       } catch (_) {}
     }
   }
@@ -3853,7 +3913,7 @@
       panel.className = "aiv-panel";
       panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-modal", "true");
-      panel.setAttribute("aria-label", "Everything Vim text editor");
+      panel.setAttribute("aria-label", "Vim Everywhere text editor");
       const chrome = document.createElement("div");
       chrome.className = "aiv-chrome";
       ["#ff5f57", "#febc20", "#28c840"].forEach((c) => {
@@ -3864,7 +3924,7 @@
       });
       const title = document.createElement("div");
       title.className = "aiv-title";
-      title.textContent = "Everything Vim · " + (kind || "editor");
+      title.textContent = "Vim Everywhere · " + (kind || "editor");
       chrome.appendChild(title);
       const discardBtn = document.createElement("button");
       discardBtn.className = "aiv-btn";
@@ -3899,8 +3959,7 @@
       status.className = "aiv-status";
       status.setAttribute("role", "status");
       status.setAttribute("aria-live", "polite");
-      status.textContent =
-        "Esc or :w saves · Ctrl-C or :q! discards";
+      status.textContent = "Esc or :w saves · Ctrl-C or :q! discards";
       panel.appendChild(status);
 
       shadow.appendChild(style);
@@ -4378,10 +4437,17 @@
         editSettled: scheduleBlockCaret,
         editRejected: (el) => {
           rejectedEditors.add(el);
-          docsShowMessage("This editor refused the change. Press Esc to edit in a pop-up instead", true);
+          docsShowMessage(
+            "This editor refused the change. Press Esc to edit in a pop-up instead",
+            true,
+          );
           setMode("insert");
         },
-        openPrompt: (type) => docsOpenCmdline(type, mode.startsWith("visual") && type === ":" ? visualLines() : undefined),
+        openPrompt: (type) =>
+          docsOpenCmdline(
+            type,
+            mode.startsWith("visual") && type === ":" ? visualLines() : undefined,
+          ),
         // A copy event works on insecure pages too, and unlike a helper frame never moves focus.
         copy: (text) => {
           const onCopy = (event) => {
@@ -4463,7 +4529,7 @@
         // Orphaned content script after an extension reload: stay silent.
         if (/extension context invalidated/i.test(message)) return;
         if (typeof chrome !== "undefined" && chrome.runtime?.id == null) return;
-        console.error("[Everything Vim] failed to init edit mode", err);
+        console.error("[Vim Everywhere] failed to init edit mode", err);
       } catch (_) {}
     }
   }

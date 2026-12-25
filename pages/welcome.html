@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <title>Welcome to Vim Everywhere</title>
+    <meta name="viewport" content="width=device-width">
+    <meta name="color-scheme" content="dark">
+    <script src="../lib/theme.js"></script>
+    <link rel="icon" href="../icons/icon.svg">
+    <link rel="stylesheet" href="warp_theme.css">
+    <link rel="stylesheet" href="../content_scripts/vimium.css">
+    <link rel="stylesheet" href="welcome.css">
+    <script src="welcome.js" type="module"></script>
+  </head>
+  <body class="warp-body">
+    <main>
+      <header>
+        <img src="../icons/icon.svg" alt="" width="48" height="48">
+        <h1>Vim Everywhere is installed</h1>
+        <p>Two minutes here and you're set. It already works in the tabs you have open.</p>
+      </header>
+
+      <section>
+        <h2>1. Edit text with Vim</h2>
+        <p>
+          Fields start out in insert mode, so you can type as usual. Try it: click in the box, press
+          <kbd>Esc</kbd>, then <kbd>c</kbd><kbd>i</kbd><kbd>"</kbd> to change the quoted text.
+        </p>
+        <textarea id="practice" rows="5" spellcheck="false" aria-label="Practice text">
+greeting = "change me"
+Move with w, b and e. Delete a line with dd.
+Undo with u. Repeat your last change with a dot.
+Press i to go back to typing.</textarea>
+        <p class="note">
+          Pressing <kbd>Esc</kbd> again in normal mode leaves the field, and the keys below take over.
+        </p>
+      </section>
+
+      <section>
+        <h2>2. Browse without the mouse</h2>
+        <dl>
+          <div><dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Scroll down and up</dd></div>
+          <div><dt><kbd>f</kbd></dt><dd>Show a label on every link, then type one to open it</dd></div>
+          <div><dt><kbd>o</kbd></dt><dd>Search your history, bookmarks and the web</dd></div>
+          <div><dt><kbd>/</kbd></dt><dd>Find text on the page</dd></div>
+          <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Previous and next tab</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>See every key</dd></div>
+        </dl>
+      </section>
+
+      <section>
+        <h2>3. Turn on Google Docs</h2>
+        <p>
+          Docs draws its text as a picture, so Vim can only read it once you turn on one setting.
+          You do this once for your Google account:
+        </p>
+        <ol>
+          <li>Open a document and choose <b>Tools</b>, then <b>Accessibility</b>.</li>
+          <li>Tick <b>Turn on screen reader support</b> and <b>Turn on Braille support</b>.</li>
+          <li>Click <b>OK</b>, then reload the document and press <kbd>Esc</kbd>.</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>Good to know</h2>
+        <ul>
+          <li>To switch it off on one site, click the toolbar icon and add an exclusion.</li>
+          <li>Browsers don't allow extensions on their own pages, such as settings and new tabs.</li>
+          <li>Nothing you type leaves your browser. There are no accounts and no tracking.</li>
+        </ul>
+        <p>
+          <a id="options" href="options.html">Change keys and themes</a> ·
+          <a href="https://github.com/B-Eddie/everythingvim/issues" target="_blank">Report a problem</a>
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

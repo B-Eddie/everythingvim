@@ -11,7 +11,8 @@
   const SHIFT = "  ";
   const MAX_UNDO = 500;
   // Characters that may join with a neighbor; anything else is a one-unit character.
-  const COMPLEX = /[\u0300-\u036f\u0483-\u0489\u0591-\u05c7\u0610-\u061a\u064b-\u065f\u0900-\u0dff\u0e31-\u0e4e\u1100-\u11ff\u200d\u20d0-\u20ff\ud800-\udfff\ufe00-\ufe0f]/;
+  const COMPLEX =
+    /[\u0300-\u036f\u0483-\u0489\u0591-\u05c7\u0610-\u061a\u064b-\u065f\u0900-\u0dff\u0e31-\u0e4e\u1100-\u11ff\u200d\u20d0-\u20ff\ud800-\udfff\ufe00-\ufe0f]/;
   let segmenter = null;
   try {
     segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -332,9 +333,13 @@
         while (end < last && !T.blankLine(end + 1)) end++;
       }
       if (i === 0 && white && around) break;
-      if (around || doWhite) while (end < last && T.blankLine(end + 1)) end++;
+      if (around || doWhite) { while (end < last && T.blankLine(end + 1)) end++; }
     }
-    if (!white && !T.blankLine(end) && around) while (start > 0 && T.blankLine(start - 1)) start--;
+    if (!white && !T.blankLine(end) && around) {
+      while (start > 0 && T.blankLine(start - 1)) {
+        start--;
+      }
+    }
     return { a: T.lineStart(start), b: T.le(T.lineStart(end)), line: true };
   }
 
@@ -428,7 +433,7 @@
     if (!around) return count > 1 ? { a, b: b + 1 } : { a: a + 1, b };
     let b2 = b + 1;
     while (b2 < e && isSpace(T.t[b2])) b2++;
-    if (b2 === b + 1) while (a > s && isSpace(T.t[a - 1])) a--;
+    if (b2 === b + 1) { while (a > s && isSpace(T.t[a - 1])) a--; }
     return { a, b: b2 };
   }
 
@@ -743,7 +748,12 @@
           if (to == null) return null;
           const s = T.lineStart(to);
           st.want = Infinity;
-          return { p: op || vis ? T.le(s) : T.last(s), kind: op ? "ex" : "in", keep: true, eol: true };
+          return {
+            p: op || vis ? T.le(s) : T.last(s),
+            kind: op ? "ex" : "in",
+            keep: true,
+            eol: true,
+          };
         }
         case "last_non_blank":
         case "last_non_blank_end": {
@@ -810,9 +820,7 @@
           while (!T.eol(i) && !PAIRS[T.t[i]] && !CLOSERS[T.t[i]]) i++;
           if (T.eol(i)) return null;
           const ch = T.t[i];
-          const q = PAIRS[ch]
-            ? findClose(T, i, ch, PAIRS[ch])
-            : findOpen(T, i, CLOSERS[ch], ch, 1);
+          const q = PAIRS[ch] ? findClose(T, i, ch, PAIRS[ch]) : findOpen(T, i, CLOSERS[ch], ch, 1);
           this.jumpFrom = p;
           return q < 0 ? null : inc(q);
         }
@@ -1181,7 +1189,10 @@
         : line && /case$/.test(op)
         ? a
         : undefined;
-      this.commitOp(op, this.operate(op, a, linewiseOp && !line ? Math.max(a, b - 1) : b, line, r.register, { at }));
+      this.commitOp(
+        op,
+        this.operate(op, a, linewiseOp && !line ? Math.max(a, b - 1) : b, line, r.register, { at }),
+      );
       return true;
     }
 
@@ -1624,7 +1635,9 @@
       const cur = this.s.read().text;
       const a = this.firstDiff(cur, to);
       let z = 0;
-      while (z < cur.length - a && z < to.length - a && cur[cur.length - 1 - z] === to[to.length - 1 - z]) z++;
+      while (
+        z < cur.length - a && z < to.length - a && cur[cur.length - 1 - z] === to[to.length - 1 - z]
+      ) z++;
       this.T = new Text(this.s.splice(a, cur.length - z, to.slice(a, to.length - z)));
     }
 
@@ -1724,7 +1737,13 @@
       const n = Math.min(10000, r.count || 1);
       const args = r.command.args || {};
       const as = (motion, operator, extra = {}) =>
-        this.dispatch({ ...r, kind: "operator_motion", operator, motion: { id: motion }, ...extra });
+        this.dispatch({
+          ...r,
+          kind: "operator_motion",
+          operator,
+          motion: { id: motion },
+          ...extra,
+        });
 
       if (
         this.isVisual() &&
@@ -1975,7 +1994,11 @@
         case "insert_line_break":
         case "insert_register": {
           const reg = this.getRegister(args.char);
-          const text = id === "insert_line_break" ? "\n" : reg ? reg.text + (reg.type === "line" ? "\n" : "") : "";
+          const text = id === "insert_line_break"
+            ? "\n"
+            : reg
+            ? reg.text + (reg.type === "line" ? "\n" : "")
+            : "";
           if (!text) return;
           const p = this.p;
           this.edit(p, p, text);
@@ -2011,7 +2034,9 @@
 
     // Edits made by insert-mode commands belong to the undo step of the whole insert.
     keepInsertGroup() {
-      if (this.st.insert) this.st.pendingUndo ||= { before: this.st.insert.text, pos: this.st.insert.p };
+      if (this.st.insert) {
+        this.st.pendingUndo ||= { before: this.st.insert.text, pos: this.st.insert.p };
+      }
       this.group = null;
     }
 
@@ -2040,12 +2065,15 @@
     }
     // The replacement of ":s": & and \0 are the match, \1 to \9 the groups, \n and \r a line break.
     static expand(rep, m) {
-      return rep.replace(/\\(.)|&/gs, (all, c) =>
-        all === "&"
-          ? m[0]
-          : /\d/.test(c)
-          ? (typeof m[c] === "string" ? m[c] : "")
-          : { n: "\n", r: "\n", t: "\t" }[c] ?? c);
+      return rep.replace(
+        /\\(.)|&/gs,
+        (all, c) =>
+          all === "&"
+            ? m[0]
+            : /\d/.test(c)
+            ? (typeof m[c] === "string" ? m[c] : "")
+            : { n: "\n", r: "\n", t: "\t" }[c] ?? c,
+      );
     }
     static sortLines(lines, flags) {
       const num = (l) => parseFloat(/-?\d+(\.\d+)?/.exec(l)?.[0] ?? "-Infinity");

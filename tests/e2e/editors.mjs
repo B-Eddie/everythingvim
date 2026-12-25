@@ -6,11 +6,64 @@ import { here, launch, openPage, serve, tempDir, type } from "./harness.mjs";
 import { runVim } from "./vim_oracle.mjs";
 
 const TEXT = "one two three\n\nfour five six\nseven";
-const KEYS = ["x", "dw", "2dw", "D", "dd", "ddp", "yyp", "yyP", "jdd", "GddP", "cwfoo<Esc>", "cwfoo<Esc>w.",
-  "ccnew<Esc>", "A end<Esc>", "Ihey <Esc>", "onew<Esc>", "Onew<Esc>", "2onew<Esc>", "ywP", "wviwd", "Vd", "Vjd",
-  "wvjd", "rZ", "~", "gUiw", "gUU", "J", "2jJ", "ddu", "dwu", "xxuu", "ddu<C-r>", "wyiwjjviwp", "2jciwhi<Esc>",
-  "dG", "2jdG", ">>", "2jA!<Esc>k0iQ<Esc>", "ifoo<Esc>u", "wD", "jia<Esc>", "Gob<Esc>", "xp", "3x", "2jwdaw"];
-export const IN_PLACE = ["tiptap", "quill", "lexical", "slate", "draft", "ckeditor", "react", "vue"];
+const KEYS = [
+  "x",
+  "dw",
+  "2dw",
+  "D",
+  "dd",
+  "ddp",
+  "yyp",
+  "yyP",
+  "jdd",
+  "GddP",
+  "cwfoo<Esc>",
+  "cwfoo<Esc>w.",
+  "ccnew<Esc>",
+  "A end<Esc>",
+  "Ihey <Esc>",
+  "onew<Esc>",
+  "Onew<Esc>",
+  "2onew<Esc>",
+  "ywP",
+  "wviwd",
+  "Vd",
+  "Vjd",
+  "wvjd",
+  "rZ",
+  "~",
+  "gUiw",
+  "gUU",
+  "J",
+  "2jJ",
+  "ddu",
+  "dwu",
+  "xxuu",
+  "ddu<C-r>",
+  "wyiwjjviwp",
+  "2jciwhi<Esc>",
+  "dG",
+  "2jdG",
+  ">>",
+  "2jA!<Esc>k0iQ<Esc>",
+  "ifoo<Esc>u",
+  "wD",
+  "jia<Esc>",
+  "Gob<Esc>",
+  "xp",
+  "3x",
+  "2jwdaw",
+];
+export const IN_PLACE = [
+  "tiptap",
+  "quill",
+  "lexical",
+  "slate",
+  "draft",
+  "ckeditor",
+  "react",
+  "vue",
+];
 export const UNTOUCHED = ["codemirror6", "codemirror5", "ace"];
 const kinds = process.argv.length > 2 ? process.argv.slice(2) : IN_PLACE;
 
@@ -26,7 +79,8 @@ await build({
   define: { "process.env.NODE_ENV": '"production"', global: "window" },
   loader: { ".css": "empty", ".ttf": "empty" },
 });
-const page = "<!doctype html><meta charset=utf-8><style>.ck-editor__editable p,p{margin:4px}</style>" +
+const page =
+  "<!doctype html><meta charset=utf-8><style>.ck-editor__editable p,p{margin:4px}</style>" +
   "<body><div id=host></div><script type=module src=/editors_entry.js></script>";
 const server = await serve({ "/": page }, out);
 let bad = 0;
@@ -72,7 +126,9 @@ await Promise.all(Array.from({ length: process.env.BROWSER ? 2 : 5 }, async () =
     if (got === want[i].text) score[kind][0]++;
     else {
       bad++;
-      console.log(`${kind} ${keys}: got ${JSON.stringify(got)} want ${JSON.stringify(want[i].text)}`);
+      console.log(
+        `${kind} ${keys}: got ${JSON.stringify(got)} want ${JSON.stringify(want[i].text)}`,
+      );
     }
     await p.close();
   }

@@ -1,20 +1,18 @@
 {
-  "name": "everything-vim",
-  "version": "1.0.6",
-  "description": "Everything Vim is a browser extension that provides keyboard-based navigation and control of the web in the spirit of the Vim editor, plus Vim-style editing in every text field.",
-  "main": "make.js",
+  "name": "vim-everywhere",
+  "version": "1.1.0",
+  "description": "Vim keys for every web page and every text field, Google Docs included.",
   "directories": {
     "lib": "lib",
     "test": "tests"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "./make.js test"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
+  "license": "MIT",
   "dependencies": {
     "jsdom": "^30.0.1"
-  }
+  },
+  "private": true,
+  "homepage": "https://github.com/B-Eddie/everythingvim"
 }

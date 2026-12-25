@@ -43,6 +43,7 @@ box.addEventListener("beforeinput", (e) => {
 });
 </script>`;
 
+const LONG = "lorem ipsum dolor ".repeat(20).trim();
 const cases = [
   ["a b", 0, "x", " b"],
   ["one two three", 0, "dw", "two three"],
@@ -83,10 +84,16 @@ const cases = [
   ["one\ntwo", 4, "Onew<Esc>", "one\nnew\ntwo"],
   ["one two three", 0, "dw.", "three"],
   ["abc", 0, "~", "Abc"],
+  ["abcd", 2, "X", "acd"],
+  ["f(a[1])", 1, "d%", "f"],
+  ["f(a) b", 0, "f)d%", "f b"],
   ["abc def", 0, "gUiw", "ABC def"],
   ["a 9 b", 0, "<C-a>", "a 10 b"],
   ["abc", 0, "rx", "xbc"],
   ["one two one", 0, "/two<CR>x", "one wo one"],
+  ["one two three", 0, "d/three<CR>", "three"],
+  ["a b a b", 0, "/b<CR>nx", "a b a "],
+  ["foo food foo", 0, "*x", "foo food oo"],
   ["one one", 0, ":s/one/two/g<CR>", "two two"],
   ["one one\none", 0, ":s/one/two/<CR>", "two one\none"],
   ["one one\none", 0, ":%s/one/two/g<CR>", "two two\ntwo"],
@@ -95,20 +102,47 @@ const cases = [
   ["a1\na1\na1", 0, "Vj:s/\\d/2/<CR>", "a2\na2\na1"],
   ["c\na\nb", 0, ":sort<CR>", "a\nb\nc"],
   ["abc", 0, "Zj", "abc"],
+  ["", 0, "x", ""],
+  ["\nab", 0, "x", "\nab"],
+  ["\nab", 0, "aq<Esc>", "q\nab"],
+  ["ab\ncd", 3, "X", "ab\ncd"],
+  ["ab", 0, "$x", "a"],
+  ["ab", 0, "A!<Esc>x", "ab"],
+  ["abc", 0, "xp", "bac"],
+  ["one two", 0, "cwx<Esc>w.", "x x"],
+  ["(a) (b)", 1, "ci(x<Esc>f(.", "(x) (x)"],
+  ["ab\ncd", 0, "ccx<Esc>j.", "x\nx"],
+  ["abc def", 0, "vwd", "ef"],
+  ["abc def", 6, "vbd", "abc "],
+  ["abc def", 5, "viwd", "abc "],
+  ["a\nb\nc", 2, "Vkd", "c"],
+  ["a b c", 4, "vFbx", "a "],
+  [LONG + "\nend", 5, "onew<Esc>", LONG + "\nnew\nend"],
+  [LONG + "\nend", 5, "A!<Esc>", LONG + "!\nend"],
+  [LONG + "\nend", 5, "D", LONG.slice(0, 5) + "\nend"],
+  [LONG + "\nend", 5, "J", LONG + " end"],
+  [LONG + "\nend", 300, "Onew<Esc>", "new\n" + LONG + "\nend"],
 ];
 // Formatting that an edit elsewhere must not disturb.
 const rich = "<p>one <b>bold</b> <a href='https://example.com'>link</a></p><p>one</p>";
 const only = process.argv[2];
-const jobs = cases.filter((c) => !only || c[2] === only);
+// Everything twice: at a relaxed pace, and faster than anyone types.
+const jobs = [90, 0].flatMap((delay) => cases.map((c) => [...c, delay]))
+  .filter((c) => !only || c[2] === only);
 const total = jobs.length;
 async function open(browser) {
   const p = await browser.newPage();
   await p.emulateFocusedPage(true);
   await p.setRequestInterception(true);
-  p.on("request", (r) =>
-    r.url().startsWith("https://docs.google.com/document/")
-      ? r.respond({ contentType: "text/html", body: page })
-      : r.url().startsWith("https:") ? r.abort() : r.continue());
+  p.on(
+    "request",
+    (r) =>
+      r.url().startsWith("https://docs.google.com/document/")
+        ? r.respond({ contentType: "text/html", body: page })
+        : r.url().startsWith("https:")
+        ? r.abort()
+        : r.continue(),
+  );
   await p.goto("https://docs.google.com/document/d/test/edit");
   await p.waitForFunction(() => document.documentElement.dataset.everythingvimEditReady === "true");
   await new Promise((r) => setTimeout(r, 500));
@@ -119,18 +153,22 @@ async function open(browser) {
 }
 const server = await serve({ "/": "x" });
 let bad = 0;
-await Promise.all(Array.from({ length: 4 }, async () => {
+await Promise.all(Array.from({ length: 5 }, async () => {
   const browser = await launch({ protocolTimeout: 20000 });
   for (let c; (c = jobs.shift());) {
-    const [text, pos, keys, want] = c;
+    const [text, pos, keys, want, delay] = c;
     const p = await open(browser);
     await p.evaluate((t, n) => window.setDoc(t, n), text, pos);
-    await type(p, keys, 90);
-    await new Promise((r) => setTimeout(r, 200));
+    await type(p, keys, delay);
+    await new Promise((r) => setTimeout(r, 250));
     const got = await p.evaluate(() => window.getDoc());
     if (got !== want) {
       bad++;
-      console.log(`${keys} @${pos} in ${JSON.stringify(text)}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+      console.log(
+        `${keys} @${pos} in ${JSON.stringify(text)}: got ${JSON.stringify(got)} want ${
+          JSON.stringify(want)
+        }`,
+      );
     }
     await p.close();
   }

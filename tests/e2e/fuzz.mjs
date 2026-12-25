@@ -12,8 +12,33 @@ const rnd = (n) => {
 const pick = (a) => a[rnd(a.length)];
 const many = (lo, hi, f) => Array.from({ length: lo + rnd(hi - lo + 1) }, f);
 
-const words = ["foo", "bar", "a", "x1", "the", "foo_bar", "(a", "b)", "(c)", "[d]", "{", "}", '"q r"',
-  "'s'", "end.", "Hi!", "a,b", "--", "42", "-7", "é", "Ünï", "x;y", "\"", "e"];
+const words = [
+  "foo",
+  "bar",
+  "a",
+  "x1",
+  "the",
+  "foo_bar",
+  "(a",
+  "b)",
+  "(c)",
+  "[d]",
+  "{",
+  "}",
+  '"q r"',
+  "'s'",
+  "end.",
+  "Hi!",
+  "a,b",
+  "--",
+  "42",
+  "-7",
+  "é",
+  "Ünï",
+  "x;y",
+  '"',
+  "e",
+];
 const line = () => {
   if (rnd(5) === 0) return "";
   const s = many(1, 6, () => pick(words)).join(pick([" ", " ", " ", "  "]));
@@ -22,10 +47,55 @@ const line = () => {
 const text = () => many(1, 6, line).join("\n") || "a";
 
 const counts = ["", "", "", "", "2", "3"];
-const motions = ["h", "l", "j", "k", "w", "W", "b", "B", "e", "E", "ge", "gE", "0", "^", "$", "g_", "gg",
-  "G", "{", "}", "%", "fo", "te", "Fa", "T ", "|", "_", "+", "-"];
-const objects = ["iw", "aw", "iW", "aW", 'i"', 'a"', "i'", "a'", "i(", "a(", "ib", "i[", "a{", "iB", "ip",
-  "ap"];
+const motions = [
+  "h",
+  "l",
+  "j",
+  "k",
+  "w",
+  "W",
+  "b",
+  "B",
+  "e",
+  "E",
+  "ge",
+  "gE",
+  "0",
+  "^",
+  "$",
+  "g_",
+  "gg",
+  "G",
+  "{",
+  "}",
+  "%",
+  "fo",
+  "te",
+  "Fa",
+  "T ",
+  "|",
+  "_",
+  "+",
+  "-",
+];
+const objects = [
+  "iw",
+  "aw",
+  "iW",
+  "aW",
+  'i"',
+  'a"',
+  "i'",
+  "a'",
+  "i(",
+  "a(",
+  "ib",
+  "i[",
+  "a{",
+  "iB",
+  "ip",
+  "ap",
+];
 const op = () => pick(["d", "d", "c", "y", "gu", "gU", "g~", ">", "<"]);
 const motion = () => {
   const m = pick(motions);
@@ -47,7 +117,9 @@ const command = () =>
     motion,
     motion,
     () => pick(counts) + pick(["x", "X", "~", "J", "gJ", "D", "p", "P", "rZ", "u", "."]),
-    () => pick(counts) + pick(["i", "a", "I", "A", "o", "O", "s", "S", "C"]) + pick(["Q", "yo x"]) + "<Esc>",
+    () =>
+      pick(counts) + pick(["i", "a", "I", "A", "o", "O", "s", "S", "C"]) + pick(["Q", "yo x"]) +
+      "<Esc>",
     () => [
       pick(["v", "V"]),
       ...many(0, 2, motion),
@@ -67,9 +139,25 @@ const cases = many(Number(count), Number(count), () => {
   return { text: t, pos, parts, keys: parts.join("") };
 });
 const failures = await parity(cases, [kind], 6);
-for (const f of failures.sort((a, b) => a.keys.length * 3 + a.text.length - b.keys.length * 3 - b.text.length).slice(0, 25)) {
+for (
+  const f of failures.sort((a, b) =>
+    a.keys.length * 3 + a.text.length - b.keys.length * 3 - b.text.length
+  ).slice(0, 25)
+) {
   const { got, want } = f;
-  console.log(JSON.stringify([f.parts.slice(3).join(" "), f.pos, f.text, "GOT", got.text, got.pos, "WANT", want.text, want.pos]));
+  console.log(
+    JSON.stringify([
+      f.parts.slice(3).join(" "),
+      f.pos,
+      f.text,
+      "GOT",
+      got.text,
+      got.pos,
+      "WANT",
+      want.text,
+      want.pos,
+    ]),
+  );
 }
 console.log(`${cases.length - failures.length}/${cases.length} match Vim (seed ${seed}, ${kind})`);
 process.exitCode = failures.length ? 1 : 0;

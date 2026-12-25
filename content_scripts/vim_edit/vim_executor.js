@@ -158,7 +158,10 @@
       const { el } = this;
       const lh = lineHeight(el);
       const first = Math.round(el.scrollTop / lh);
-      return { first, last: Math.min(last, first + Math.max(1, Math.floor(el.clientHeight / lh)) - 1) };
+      return {
+        first,
+        last: Math.min(last, first + Math.max(1, Math.floor(el.clientHeight / lh)) - 1),
+      };
     }
     scrollLines(n) {
       this.el.scrollTop += n * lineHeight(this.el);
@@ -174,8 +177,21 @@
   // ---- contenteditable ----
 
   const BLOCK = /^(block|flow-root|list-item|flex|grid|table)/;
-  const ATOMS = new Set(["IMG", "VIDEO", "AUDIO", "CANVAS", "IFRAME", "OBJECT", "SVG", "svg", "INPUT",
-    "BUTTON", "SELECT", "TEXTAREA", "HR"]);
+  const ATOMS = new Set([
+    "IMG",
+    "VIDEO",
+    "AUDIO",
+    "CANVAS",
+    "IFRAME",
+    "OBJECT",
+    "SVG",
+    "svg",
+    "INPUT",
+    "BUTTON",
+    "SELECT",
+    "TEXTAREA",
+    "HR",
+  ]);
   const ATOM_CHAR = "\ufffc";
   const FILLER = /[\ufeff\u2060\u200b]/;
   const indexIn = (node) => Array.prototype.indexOf.call(node.parentNode.childNodes, node);
@@ -197,7 +213,9 @@
     const closeLine = () => {
       const last = line?.stops[line.stops.length - 1];
       // Trailing collapsible whitespace isn't rendered.
-      if (last?.map && text.endsWith(" ") && last.node.nodeValue[last.map[last.len - 1]] !== "\u00a0") {
+      if (
+        last?.map && text.endsWith(" ") && last.node.nodeValue[last.map[last.len - 1]] !== "\u00a0"
+      ) {
         text = text.slice(0, -1);
         last.len--;
         last.map.splice(last.len, 1);
@@ -241,7 +259,11 @@
         let out = "";
         for (let i = 0; i < s.length; i++) {
           if (/[ \t\n\r\f]/.test(s[i])) {
-            const prev = out ? out[out.length - 1] : line && line.stops.length ? text[text.length - 1] : " ";
+            const prev = out
+              ? out[out.length - 1]
+              : line && line.stops.length
+              ? text[text.length - 1]
+              : " ";
             // A space after a real no-break space still renders.
             if (prev === " " && s[i - 1] !== "\u00a0") continue;
             out += " ";
@@ -300,7 +322,9 @@
     if (isNotionEditor(root)) {
       // Notion's editing host wraps the title, blocks, drag handles, and other controls. Only its
       // text leaves are the document.
-      for (const leaf of root.querySelectorAll('.content-editable-leaf-rtl[contenteditable="true"]')) {
+      for (
+        const leaf of root.querySelectorAll('.content-editable-leaf-rtl[contenteditable="true"]')
+      ) {
         if (!leaf.isContentEditable || !leaf.getClientRects().length) continue;
         const before = lines.length;
         for (const child of leaf.childNodes) visit(child, getComputedStyle(leaf).whiteSpace);
@@ -383,7 +407,10 @@
       const at = stopStart(s);
       if (at.node === node && at.offset === offset) return s.start;
       // Between two stops: a point just inside the next one's block belongs to it.
-      if (next && node.nodeType === 1 && node !== el && node.contains(next.node) && !node.contains(s.node)) {
+      if (
+        next && node.nodeType === 1 && node !== el && node.contains(next.node) &&
+        !node.contains(s.node)
+      ) {
         return next.start;
       }
       if (next && node.childNodes[offset]?.contains?.(next.node)) return next.start;
@@ -471,7 +498,8 @@
       const r = document.createRange();
       r.setStart(p.node, p.offset);
       const rect = r.getClientRects()[0];
-      return (rect || (p.node.nodeType === 1 ? p.node : p.node.parentNode).getBoundingClientRect()).top;
+      return (rect || (p.node.nodeType === 1 ? p.node : p.node.parentNode).getBoundingClientRect())
+        .top;
     }
     visibleLines(last) {
       const box = this.el.getBoundingClientRect();
@@ -489,7 +517,9 @@
     }
     scroller() {
       for (let n = this.el; n && n !== document.body; n = n.parentElement) {
-        if (n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) {
+        if (
+          n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)
+        ) {
           return n;
         }
       }
@@ -636,7 +666,8 @@
       for (let step; ok && (step = this.queue.shift());) {
         const before = this.model().text;
         const want = before.slice(0, step.a) + step.str + before.slice(step.b);
-        const joins = this.route.backspaceJoins && !step.str && before.slice(step.a, step.b) === "\n";
+        const joins = this.route.backspaceJoins && !step.str &&
+          before.slice(step.a, step.b) === "\n";
         super.select(joins ? step.b : step.a, step.b);
         // Frameworks learn the selection from this event, which the browser would only send later.
         document.dispatchEvent(new Event("selectionchange"));

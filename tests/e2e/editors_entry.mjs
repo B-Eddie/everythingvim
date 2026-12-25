@@ -38,8 +38,13 @@ const start = {
         r.append(p);
       }
     }, { discrete: true });
-    done(host, () =>
-      e.getEditorState().read(() => L.$getRoot().getChildren().map((c) => c.getTextContent()).join("\n")));
+    done(
+      host,
+      () =>
+        e.getEditorState().read(() =>
+          L.$getRoot().getChildren().map((c) => c.getTextContent()).join("\n")
+        ),
+    );
   },
   async slate() {
     const React = (await import("react")).default;
@@ -53,7 +58,10 @@ const start = {
       React.createElement(Slate, { editor: e, initialValue: value }, React.createElement(Editable)),
     );
     await new Promise((r) => setTimeout(r, 100));
-    done(host.querySelector("[data-slate-editor]"), () => e.children.map((n) => Node.string(n)).join("\n"));
+    done(
+      host.querySelector("[data-slate-editor]"),
+      () => e.children.map((n) => Node.string(n)).join("\n"),
+    );
   },
   async draft() {
     const React = (await import("react")).default;
@@ -69,7 +77,10 @@ const start = {
     };
     createRoot(host).render(React.createElement(App));
     await new Promise((r) => setTimeout(r, 100));
-    done(host.querySelector(".public-DraftEditor-content"), () => current.getCurrentContent().getPlainText("\n"));
+    done(
+      host.querySelector(".public-DraftEditor-content"),
+      () => current.getCurrentContent().getPlainText("\n"),
+    );
   },
   async ckeditor() {
     const { default: Classic } = await import("@ckeditor/ckeditor5-build-classic");
@@ -109,7 +120,11 @@ const start = {
     const App = () => {
       const [s, set] = React.useState(lines.join("\n"));
       v = s;
-      return React.createElement("textarea", { value: s, onChange: (e) => set(e.target.value), rows: 9 });
+      return React.createElement("textarea", {
+        value: s,
+        onChange: (e) => set(e.target.value),
+        rows: 9,
+      });
     };
     createRoot(host).render(React.createElement(App));
     await new Promise((r) => setTimeout(r, 100));
@@ -119,7 +134,8 @@ const start = {
     const { createApp, h, ref } = await import("vue");
     const v = ref(lines.join("\n"));
     createApp({
-      render: () => h("textarea", { value: v.value, rows: 9, onInput: (e) => v.value = e.target.value }),
+      render: () =>
+        h("textarea", { value: v.value, rows: 9, onInput: (e) => v.value = e.target.value }),
     }).mount(host);
     done(host.querySelector("textarea"), () => v.value);
   },

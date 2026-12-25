@@ -24,4 +24,13 @@ import "../content_scripts/mode_key_handler.js";
 import "../content_scripts/mode_visual.js";
 import "../content_scripts/hud.js";
 import "../content_scripts/mode_normal.js";
-import "../content_scripts/vimium_frontend.js";
+
+// Text editing needs a real browser, which unit tests and build scripts are not. It must load before vimium_frontend.js to see keys first.
+if (!globalThis.Deno) {
+  await import("../content_scripts/vim_edit/vim_parser.js");
+  await import("../content_scripts/vim_edit/vim_core.js");
+  await import("../content_scripts/vim_edit/vim_executor.js");
+  await import("../content_scripts/vim_edit/vim_motions_inline.js");
+  await import("../content_scripts/mode_edit.js");
+}
+await import("../content_scripts/vimium_frontend.js");

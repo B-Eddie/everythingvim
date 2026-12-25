@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run --allow-read --allow-write --allow-env --allow-net --allow-run --allow-sys
 // Usage: ./make.js command. Use -l to list commands.
-// This is a set of tasks for building and testing Everything Vim in development.
+// This is a set of tasks for building and testing Vim Everywhere in development.
 import * as fs from "@std/fs";
 import * as path from "@std/path";
 import { abort, desc, run, task } from "drake";
@@ -205,9 +205,7 @@ async function buildStorePackage() {
     const zip = `vim-everywhere-${browser}-${manifest.version}.zip`;
     await shell("rm", ["-rf", dir, `dist/${zip}`]);
     await shell("mkdir", ["-p", dir]);
-    // Firefox uses the SVG icons directly.
-    const skip = browser === "firefox" ? ["--exclude", "icons/*.png"] : [];
-    await shell("rsync", ["-r", "--exclude", ".DS_Store", ...skip, ...shippedPaths, dir]);
+    await shell("rsync", ["-r", "--exclude", ".DS_Store", ...shippedPaths, dir]);
     await Deno.writeTextFile(`${dir}/manifest.json`, JSON.stringify(manifest, null, 2));
     await checkFilesFromManifestArePresent(manifest, dir);
     await shell("bash", ["-c", `cd ${dir} && zip -qr ../${zip} .`]);

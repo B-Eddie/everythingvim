@@ -896,9 +896,9 @@ async function showUpgradeMessageIfNecessary(onInstalledDetails) {
     {
       type: "basic",
       iconUrl: chrome.runtime.getURL("icons/icon128.png"),
-      title: "Everything Vim Upgrade",
+      title: "Everything Vim is now Vim Everywhere",
       message:
-        `Everything Vim has been upgraded to version ${currentVersion}. Click here for more information.`,
+        `Version ${currentVersion} is installed. Your settings are unchanged. Click to see what's new.`,
       isClickable: true,
     },
   );
@@ -910,7 +910,7 @@ async function showUpgradeMessageIfNecessary(onInstalledDetails) {
       TabOperations.openUrlInNewTab({
         tab,
         tabId: tab.id,
-        url: "https://github.com/philc/vimium/blob/master/CHANGELOG.md",
+        url: "https://github.com/B-Eddie/everythingvim/blob/main/CHANGELOG.md",
       });
     });
   }
@@ -935,11 +935,14 @@ async function injectContentScriptsAndCSSIntoExistingTabs() {
   for (const tab of tabs) {
     const target = { tabId: tab.id, allFrames: true };
 
-    // Inject all of our content javascripts.
+    // Inject all of our content javascripts, unless the tab finished loading after we were installed
+    // and so has them already.
     chrome.scripting.executeScript({
-      files: contentScripts,
-      target: target,
-    }).catch(swallowError);
+      func: () => globalThis.__EVERYTHINGVIM_CAN_EDIT__ != null,
+      target: { tabId: tab.id },
+    }).then(([{ result: loaded }]) =>
+      loaded || chrome.scripting.executeScript({ files: contentScripts, target })
+    ).catch(swallowError);
 
     // Inject our extension's CSS.
     chrome.scripting.insertCSS({
@@ -975,10 +978,12 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     // I believe this is because Firefox does this already. See https://stackoverflow.com/a/37132144
     // for commentary.
     !bgUtils.isFirefox() &&
-    (["chrome_update", "shared_module_update"].includes(details.reason));
+    (["install", "chrome_update", "shared_module_update"].includes(details.reason));
   if (shouldInjectContentScripts) injectContentScriptsAndCSSIntoExistingTabs();
 
-  await showUpgradeMessageIfNecessary(details);
+  if (details.reason === "install") {
+    chrome.tabs.create({ url: chrome.runtime.getURL("pages/welcome.html") });
+  } else await showUpgradeMessageIfNecessary(details);
 });
 
 // Note that this event is not fired when an incognito profile is started.

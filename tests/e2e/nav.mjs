@@ -18,8 +18,10 @@ await build({
 });
 const filler = "<p>text</p>".repeat(200);
 const server = await serve({
-  "/ed": "<!doctype html><meta charset=utf-8><style>.ace_editor{height:200px}</style><body><div id=host></div><script type=module src=/editors_entry.js></script>",
-  "/nav": `<!doctype html><title>nav</title><body><a href=/two>first link</a> <input id=i> ${filler}<b>needle</b>${filler}`,
+  "/ed":
+    "<!doctype html><meta charset=utf-8><style>.ace_editor{height:200px}</style><body><div id=host></div><script type=module src=/editors_entry.js></script>",
+  "/nav":
+    `<!doctype html><title>nav</title><body><a href=/two>first link</a> <input id=i> ${filler}<b>needle</b>${filler}`,
   "/two": `<!doctype html><title>two</title><body>second ${filler}`,
 }, out);
 const browser = await (firefox ? launchFirefox() : launch());
@@ -34,7 +36,9 @@ const check = async (name, f) => {
   }
 };
 const eq = (a, b) => {
-  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`got ${JSON.stringify(a)} want ${JSON.stringify(b)}`);
+  if (JSON.stringify(a) !== JSON.stringify(b)) {
+    throw new Error(`got ${JSON.stringify(a)} want ${JSON.stringify(b)}`);
+  }
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -79,10 +83,19 @@ await check("gi focuses the field, in insert mode, and Esc Esc leaves it", async
 await check("f shows hints and follows one", async () => {
   await type(p, "f");
   await sleep(400);
-  eq(await p.evaluate(() => !!document.querySelector("#vimium-hint-marker-container, .vimiumHintMarker, [id*=vimium]")), true);
+  eq(
+    await p.evaluate(() =>
+      !!document.querySelector("#vimium-hint-marker-container, .vimiumHintMarker, [id*=vimium]")
+    ),
+    true,
+  );
   const label = await p.evaluate(() => {
-    const all = [...document.querySelectorAll("*")].flatMap((e) => [e, ...(e.shadowRoot?.querySelectorAll("*") || [])]);
-    return all.filter((e) => /HintMarker/i.test(e.className?.toString?.() || "")).map((e) => e.textContent)[0] || "";
+    const all = [...document.querySelectorAll("*")].flatMap((
+      e,
+    ) => [e, ...(e.shadowRoot?.querySelectorAll("*") || [])]);
+    return all.filter((e) => /HintMarker/i.test(e.className?.toString?.() || "")).map((e) =>
+      e.textContent
+    )[0] || "";
   });
   await type(p, (label || "s").toLowerCase());
   await sleep(500);

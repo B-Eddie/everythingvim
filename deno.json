@@ -1,6 +1,16 @@
 {
   "fmt": {
-    "exclude": ["icons/*.svg", "**/*.html"],
+    "exclude": [
+      "icons/*.svg",
+      "**/*.html",
+      "website",
+      "dist",
+      "CHANGELOG.md",
+      "content_scripts/vim_edit/vim_motions.json",
+      "content_scripts/vim_edit/vim_motions_inline.js",
+      "tests/e2e/package-lock.json",
+      "package-lock.json"
+    ],
     "lineWidth": 100
   },
   "imports": {
@@ -12,5 +22,22 @@
     "jsdom": "npm:jsdom@^26.0.0",
     "json5": "npm:json5@^2.2.3",
     "puppeteer": "npm:puppeteer@^25.3.0"
+  },
+  "lint": {
+    "exclude": [
+      "website",
+      "dist",
+      "tests/e2e"
+    ],
+    "rules": {
+      "exclude": [
+        "no-window",
+        "no-window-prefix",
+        "no-empty",
+        "prefer-const",
+        "require-await",
+        "no-case-declarations"
+      ]
+    }
   }
 }

@@ -13,7 +13,9 @@ export function runVim(cases) {
       lines: c.text.split("\n"),
       pos: c.pos,
       // Vim drops queued keys when a command fails, so feed one command at a time.
-      parts: (c.parts || [c.keys]).map((k) => tokens(k).map((t) => (t === "<" ? "<lt>" : t)).join("")),
+      parts: (c.parts || [c.keys]).map((k) =>
+        tokens(k).map((t) => (t === "<" ? "<lt>" : t)).join("")
+      ),
     }))),
   );
   const script = path.join(dir, "run.vim");

@@ -50,6 +50,11 @@ const HelpDialogPage = {
       this.hide();
     }, false);
 
+    if (globalThis.location?.protocol === "moz-extension:") {
+      document.querySelector("#review-link").href =
+        "https://addons.mozilla.org/firefox/addon/everything-vim/reviews/";
+    }
+
     // "auxclick" handles a click with the middle mouse button.
     const optionsLink = document.querySelector("#options-page");
     for (const eventName of ["click", "auxclick"]) {

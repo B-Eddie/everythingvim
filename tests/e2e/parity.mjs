@@ -28,27 +28,31 @@ export async function runCases(browser, url, kind, cases) {
   const page = await openPage(browser, url + "/blank");
   const out = [];
   for (const c of cases) {
-    await page.evaluate((kind, text) => {
-      const host = document.getElementById("host");
-      host.replaceChildren();
-      const el = document.createElement(kind === "textarea" ? "textarea" : "div");
-      el.id = "e";
-      if (kind === "textarea") {
-        el.rows = 20;
-        el.cols = 100;
-        el.value = text;
-      } else {
-        el.contentEditable = "true";
-        el.style.whiteSpace = "pre-wrap";
-        for (const line of text.split("\n")) {
-          const d = document.createElement("div");
-          d.append(line === "" ? document.createElement("br") : line);
-          el.append(d);
+    await page.evaluate(
+      (kind, text) => {
+        const host = document.getElementById("host");
+        host.replaceChildren();
+        const el = document.createElement(kind === "textarea" ? "textarea" : "div");
+        el.id = "e";
+        if (kind === "textarea") {
+          el.rows = 20;
+          el.cols = 100;
+          el.value = text;
+        } else {
+          el.contentEditable = "true";
+          el.style.whiteSpace = "pre-wrap";
+          for (const line of text.split("\n")) {
+            const d = document.createElement("div");
+            d.append(line === "" ? document.createElement("br") : line);
+            el.append(d);
+          }
         }
-      }
-      host.append(el);
-      el.focus();
-    }, kind, c.text);
+        host.append(el);
+        el.focus();
+      },
+      kind,
+      c.text,
+    );
     await page.keyboard.press("Escape");
     await page.evaluate((pos) => {
       const el = document.getElementById("e");
@@ -66,7 +70,9 @@ export async function runCases(browser, url, kind, cases) {
       await type(page, part);
       // Esc in normal mode leaves the field by design; Vim has no equivalent.
       if (c.parts && part.endsWith("<Esc>")) {
-        await page.evaluate(() => new Promise((r) => setTimeout(() => r(document.getElementById("e").focus()), 1)));
+        await page.evaluate(() =>
+          new Promise((r) => setTimeout(() => r(document.getElementById("e").focus()), 1))
+        );
       }
     }
     out.push(await page.evaluate(read));
@@ -88,7 +94,9 @@ export async function parity(cases, kinds = ["textarea"], workers = 4) {
       const got = await runCases(browser, server.url, kind, idx.map((i) => cases[i]));
       idx.forEach((i, k) => {
         const g = got[k], v = want[i];
-        if (g.text !== v.text || g.pos !== v.pos) failures.push({ i, kind, ...cases[i], got: g, want: v });
+        if (g.text !== v.text || g.pos !== v.pos) {
+          failures.push({ i, kind, ...cases[i], got: g, want: v });
+        }
       });
     }
     await browser.close();
@@ -103,10 +111,15 @@ if (process.argv[1].endsWith("parity.mjs")) {
   const j = JSON.stringify;
   for (const f of failures) {
     const t = f.got.text !== f.want.text;
-    console.log(`${f.kind} ${j(f.keys)} @${f.pos} in ${j(f.text.slice(0, 24))}: ` + (t
-      ? `TEXT got ${j(f.got.text.slice(0, 70))} want ${j(f.want.text.slice(0, 70))}`
-      : `pos got ${f.got.pos} want ${f.want.pos}`));
+    console.log(
+      `${f.kind} ${j(f.keys)} @${f.pos} in ${j(f.text.slice(0, 24))}: ` +
+        (t
+          ? `TEXT got ${j(f.got.text.slice(0, 70))} want ${j(f.want.text.slice(0, 70))}`
+          : `pos got ${f.got.pos} want ${f.want.pos}`),
+    );
   }
-  console.log(`${fixed.length * kinds.length - failures.length}/${fixed.length * kinds.length} match Vim`);
+  console.log(
+    `${fixed.length * kinds.length - failures.length}/${fixed.length * kinds.length} match Vim`,
+  );
   process.exit(failures.length ? 1 : 0);
 }

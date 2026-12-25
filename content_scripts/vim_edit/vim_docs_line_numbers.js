@@ -5,7 +5,7 @@
   const config = {
     zIndex: 1000,
     fontSize: "15px",
-    // Resolves to the palette used by the rest of Everything Vim's UI. See lib/theme.js.
+    // Resolves to the palette used by the rest of Vim Everywhere's UI. See lib/theme.js.
     lineColor: "var(--color-fog-text, #6c6c6c)",
     fontWeight: "normal",
     minTopPosition: 120,
@@ -19,7 +19,6 @@
   };
 
   // State variables
-  let lastCaretRect = null;
   let enabled = false; // current active state (markers shown)
   let globalEnabled = true; // respects Vim enabled toggle
   let lineNumbersPref = true; // respects Line Numbers toggle
@@ -202,7 +201,6 @@
       }
       lastCaretTop = caretTopDoc;
       lastCaretLeft = caretRect.left;
-      lastCaretRect = { ...caretRect };
 
       // Clear existing markers
       clearMarkers();
@@ -261,7 +259,7 @@
     } catch (_) {}
   }
 
-  function getLineTopsNear(centerYDoc) {
+  function getLineTopsNear(_centerYDoc) {
     // Perf: try cheapest selector first; only fall through if empty.
     // Cap scanned nodes so huge docs don't force hundreds of layouts.
     const selectorPriority = [
@@ -426,7 +424,7 @@
   }
 
   // Clean up observers if needed
-  function cleanupObservers() {
+  function _cleanupObservers() {
     observers.forEach((observer) => observer.disconnect());
     observers = [];
   }
@@ -486,7 +484,7 @@
       }
 
       initialized = true;
-    } catch (error) {
+    } catch (_error) {
       // Silent error handling
     }
   }
@@ -536,7 +534,7 @@
             }
             return false; // Not handled: never claim the message.
           });
-        } catch (e) {
+        } catch (_e) {
           // ignore
         }
 
@@ -548,11 +546,11 @@
             if (changes.lineNumbersEnabled) lineNumbersPref = !!changes.lineNumbersEnabled.newValue;
             applyEffectiveEnabled();
           });
-        } catch (e) {
+        } catch (_e) {
           // ignore
         }
       });
-    } catch (e) {
+    } catch (_e) {
       // If Browser API is not available, start in enabled mode
       // silent fallback
       enabled = true;

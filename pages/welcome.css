@@ -1,0 +1,84 @@
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 56px 24px 80px;
+  font-size: 16px;
+  line-height: 1.55;
+}
+h1 {
+  margin: 16px 0 8px;
+  font-size: 32px;
+  line-height: 1.2;
+  font-weight: 600;
+  text-wrap: balance;
+}
+h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 600;
+}
+header p,
+.note,
+dd {
+  color: var(--color-ash-text);
+}
+section {
+  margin-top: 40px;
+  padding-top: 28px;
+  border-top: 1px solid var(--color-steel-border);
+}
+p {
+  margin: 0 0 14px;
+}
+.note {
+  margin-top: 12px;
+  font-size: 14px;
+}
+kbd {
+  display: inline-block;
+  min-width: 14px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-graphite-hairline);
+  border-radius: 4px;
+  background: var(--surface-inset);
+  color: var(--color-bone-text);
+  font: 13px/1.5 var(--warp-font-mono);
+  text-align: center;
+}
+kbd + kbd {
+  margin-left: 3px;
+}
+#practice {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--color-graphite-hairline);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--color-bone-text);
+  font: 15px/1.6 var(--warp-font-mono);
+  resize: vertical;
+}
+#practice:focus {
+  outline: 2px solid var(--color-signal-lime);
+  outline-offset: 1px;
+}
+dl {
+  margin: 0;
+}
+dl div {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  padding: 7px 0;
+}
+dd {
+  margin: 0;
+}
+li {
+  margin: 6px 0;
+}
+ol,
+ul {
+  margin: 0 0 14px;
+  padding-left: 22px;
+}

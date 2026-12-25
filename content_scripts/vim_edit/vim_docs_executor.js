@@ -1,7 +1,4 @@
 (() => {
-  const IS_BROWSER = typeof browser !== "undefined";
-  const API = IS_BROWSER ? browser : chrome;
-
   // Menu items for operations with class-based selectors
   const MENU_ITEMS = {
     cut: {
@@ -83,7 +80,7 @@
     });
     try {
       Object.defineProperties(event, { keyCode: { value: keyCode }, which: { value: keyCode } });
-    } catch (e) {}
+    } catch (_e) {}
     return event;
   }
 
@@ -223,7 +220,6 @@
   function simulateClick(el, x = 0, y = 0) {
     if (!el) {
       return;
-      return;
     }
     const eventSequence = ["mouseover", "mousedown", "mouseup", "click"];
     for (const eventName of eventSequence) {
@@ -253,10 +249,14 @@
     // Undo/redo are always available in the toolbar, while Docs creates Edit
     // menu entries lazily. Avoid silently losing redo before that menu opens.
     if (item === MENU_ITEMS.undo || item === MENU_ITEMS.redo) {
-      for (const button of document.querySelectorAll('[role="button"][aria-label], button[aria-label]')) {
+      for (
+        const button of document.querySelectorAll('[role="button"][aria-label], button[aria-label]')
+      ) {
         const label = button.getAttribute("aria-label") || "";
-        if ((label === item.fallbackText || label.startsWith(item.fallbackText + " (")) &&
-            button.getAttribute("aria-disabled") !== "true" && !button.disabled) return button;
+        if (
+          (label === item.fallbackText || label.startsWith(item.fallbackText + " (")) &&
+          button.getAttribute("aria-disabled") !== "true" && !button.disabled
+        ) return button;
       }
     }
     // Try finding by icon class first (most reliable across languages)
@@ -351,7 +351,7 @@
         selection,
         range,
       };
-    } catch (e) {
+    } catch (_e) {
       return null;
     }
   }
@@ -584,32 +584,7 @@
     pageUp: (opts = {}) => sendKeyEvent("pageUp", opts),
     pageDown: (opts = {}) => sendKeyEvent("pageDown", opts),
     delete: (opts = {}) => sendKeyEvent("delete", opts),
-    backspace: (opts = {}) => {
-      const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
-      const key = isMac ? "delete" : "backspace";
-      const code = isMac ? "delete" : "backspace";
-      if (key === "delete") sendKeyEvent("delete", opts);
-      else {
-        const editorEl = findEditorElement();
-        if (!editorEl) return;
-        const evDown = new KeyboardEvent("keydown", {
-          key: "Backspace",
-          keyCode: KEY_CODES.backspace,
-          which: KEY_CODES.backspace,
-          bubbles: true,
-          cancelable: true,
-        });
-        const evUp = new KeyboardEvent("keyup", {
-          key: "Backspace",
-          keyCode: KEY_CODES.backspace,
-          which: KEY_CODES.backspace,
-          bubbles: true,
-          cancelable: true,
-        });
-        editorEl.dispatchEvent(evDown);
-        editorEl.dispatchEvent(evUp);
-      }
-    },
+    backspace: (opts = {}) => sendKeyEvent("backspace", opts),
     ctrlLeft: (opts = {}) => sendKeyEvent("left", { ...opts, control: true }),
     ctrlRight: (opts = {}) => sendKeyEvent("right", { ...opts, control: true }),
     ctrlUp: (opts = {}) => sendKeyEvent("up", { ...opts, control: true }),
@@ -647,7 +622,7 @@
         if (!sel || sel.rangeCount === 0) return { sel: null, range: null };
         const range = sel.getRangeAt(0).cloneRange();
         return { sel, range };
-      } catch (e) {
+      } catch (_e) {
         return { sel: null, range: null };
       }
     }
@@ -1151,7 +1126,6 @@
       let guard = 0;
       const CHUNK_CHARS = 32; // scan up to 32 characters per pass
       while (n <= this.MAX_SCAN) {
-        const before = prevLen;
         // Advance by several character steps to amortize DOM calls
         for (let i = 0; i < CHUNK_CHARS; i++) sel.modify("extend", "forward", "character");
         const s = sel.toString();
@@ -1191,7 +1165,6 @@
       let guard = 0;
       const CHUNK_CHARS = 32;
       while (n <= this.MAX_SCAN) {
-        const before = prevLen;
         for (let i = 0; i < CHUNK_CHARS; i++) sel.modify("extend", "backward", "character");
         const s = sel.toString();
         const curLen = s.length || 0;
@@ -1227,18 +1200,15 @@
       const rev = { ")": "(", "]": "[", "}": "{", ">": "<" };
       const right = this.peekRightCharN(1);
       const left = this.peekLeftCharN(1);
-      let cur = null;
       let dir = null;
       let opener = null;
       let closer = null;
       let offsetLeft = 0;
       if (right && pairs[right]) {
-        cur = right;
         dir = "right";
         opener = right;
         closer = pairs[right];
       } else if (left && rev[left]) {
-        cur = left;
         dir = "left";
         opener = rev[left];
         closer = left;
@@ -1397,6 +1367,8 @@
       return {
         index: caretOffset,
         start: computeOffset(range.startContainer, range.startOffset),
+        anchor: computeOffset(sel.anchorNode, sel.anchorOffset),
+        focus: computeOffset(sel.focusNode, sel.focusOffset),
         min: 0,
         max: Math.max(0, text.length - 1),
       };
@@ -1578,7 +1550,6 @@
       // Locate the deepest node and offset corresponding to target
       const locate = (node, targetAbs) => {
         const start = nodeStartOffsets.get(node) || 0;
-        const end = nodeEndOffsets.get(node) || start;
         if (node.nodeType === Node.TEXT_NODE) {
           const len = (node.nodeValue || "").length;
           const off = clamp(targetAbs - start, 0, len);
@@ -1758,6 +1729,7 @@
             result.count || 1,
             this.modeAPI.isVisual(),
             result.motion.args || {},
+            result.hasCount,
           );
         case "operator_motion":
           return this.execOperatorMotion(result);
@@ -1766,7 +1738,19 @@
         case "operator_textobj":
           return this.execOperatorTextObj(result);
         case "visual_textobj":
-          // Expand selection to the requested text object while in visual modes
+          {
+            const core = this.core(true);
+            const o = core?.object(result.textobj, result.count || 1);
+            if (core && !o) return;
+            if (o) {
+              if (o.line && this.modeAPI.getMode() !== "visualLine") {
+                this.modeAPI.setMode("visualLine");
+              }
+              core.st.anchor = o.a;
+              this.selectTo(core, o.line ? o.b : core.T.prev(o.b));
+              return;
+            }
+          }
           this.selectTextObject(result.textobj);
           return;
         case "command":
@@ -1804,6 +1788,27 @@
     // finishInsert: called on ESC. ops is an array of {type:'text',value} or {type:'bs',count}.
     // For backwards compat, accepts a plain string and converts to a single text op.
     async finishInsert(ops) {
+      await this.recordInsert(ops);
+      // Leaving insert mode puts the cursor on the character before it.
+      this.nav.invalidateCaches();
+      const core = this.core();
+      if (!core) return;
+      const { T, p } = core;
+      if (p > T.ls(p)) this.nav.setCaretIndex(T.prev(p), false);
+    }
+
+    // A key that was pressed while Docs was busy, now that insert mode is on.
+    typeKey(key) {
+      if (key.length === 1) this.insertReplacementText(key);
+      else {
+        const name =
+          { Enter: "enter", Backspace: "backspace", Tab: "tab", Delete: "delete" }[key] ||
+          key.replace("Arrow", "").toLowerCase();
+        if (KEY_CODES[name]) sendKeyEvent(name, {});
+      }
+    }
+
+    async recordInsert(ops) {
       if (!this._pendingInsertCmd) return;
       const entry = this._pendingInsertCmd;
       this._pendingInsertCmd = null;
@@ -1926,26 +1931,27 @@
     // without touching _lastChange / _pendingInsertCmd state.
     async _replayInsertEntry(entryId, entryCount) {
       const needsWait = entryId === "open_below" || entryId === "open_above";
+      const placed = entryId !== "insert_before" && this.placeForInsert(entryId);
       switch (entryId) {
         case "insert_before":
           break;
         case "insert_start_line":
-          Adapter.home({});
+          if (!placed) Adapter.home({});
           break;
         case "append_after":
-          Adapter.right({});
+          if (!placed) Adapter.right({});
           break;
         case "append_end_line":
-          Adapter.end({});
+          if (!placed) Adapter.end({});
           break;
         case "open_below":
-          Adapter.end({});
+          if (!placed) Adapter.end({});
           repeat(entryCount || 1, () => sendKeyEvent("enter", {}));
           break;
         case "open_above": {
           const t = entryCount || 1;
           for (let i = 0; i < t; i++) {
-            Adapter.home({});
+            if (!placed || i) Adapter.home({});
             sendKeyEvent("enter", {});
             Adapter.up({});
           }
@@ -2028,21 +2034,15 @@
           return;
         }
         case "substitute_line": {
-          this.selectWholeLines(c.entryCount || 1);
+          const again = { operator: "change", count: c.entryCount || 1 };
+          if (this.selectForOperator(again) === null) this.selectWholeLines(again.count);
           await waitForDocsResponse();
           this.insertReplacementText("");
           await waitForDocsResponse();
           return;
         }
         case "change_to_eol": {
-          const n = c.entryCount || 1;
-          Adapter.end({ shift: true });
-          if (n > 1) {
-            repeat(n - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
+          this.selectToEol("change", c.entryCount || 1);
           this._lastSelType = "char";
           await waitForDocsResponse();
           this.applyOperator("change", reg);
@@ -2051,14 +2051,18 @@
         }
         case "change_operator_motion": {
           this._lastSelType = "char";
-          this.selectByMotion(c.motion, c.entryCount || 1);
+          const again = { operator: "change", motion: c.motion, count: c.entryCount || 1 };
+          if (this.selectForOperator(again) === null) {
+            this.selectByMotion(c.motion, c.entryCount || 1);
+          }
           await waitForDocsResponse();
           this.applyOperator("change", reg);
           await waitForDocsResponse();
           return;
         }
         case "change_operator_self": {
-          this.selectWholeLines(c.entryCount || 1);
+          const again = { operator: "change", count: c.entryCount || 1 };
+          if (this.selectForOperator(again) === null) this.selectWholeLines(again.count);
           this._lastSelType = "line";
           await waitForDocsResponse();
           this.applyOperator("change", reg);
@@ -2067,7 +2071,8 @@
         }
         case "change_operator_textobj": {
           if (!c.textobj) return;
-          const ok = this.selectTextObject(c.textobj);
+          const ok = this.selectForOperator({ operator: "change", textobj: c.textobj }) ??
+            this.selectTextObject(c.textobj);
           if (!ok) return;
           this._lastSelType =
             (c.textobj.type === "paragraph_inner" || c.textobj.type === "paragraph_around")
@@ -2128,7 +2133,18 @@
 
     // (helpers are provided by this.nav)
 
-    execMotion(id, count, withShift, args = {}) {
+    execMotion(id, count, withShift, args = {}, has = false) {
+      // Arrow keys do up and down, which then follow the lines on screen, and scrolling and
+      // paragraph jumps are Docs' own. Everything else depends only on the text.
+      const line = this.modeAPI.getMode() === "visualLine";
+      if (
+        !/^(display|screen|page|half_page|scroll|search|paragraph)/.test(id) &&
+        (line || !/^(up|down)$/.test(id))
+      ) {
+        const jump = /^(first_line|last_line|match_pair|mark_)/.test(id);
+        if (jump) this._recordJumpBeforeMove();
+        if (this.coreMotion(id, count, this.modeAPI.isVisual(), args, has) !== null) return;
+      }
       const S = withShift ? { shift: true } : {};
       const nav = this.nav;
       const curMode = this.modeAPI.getMode();
@@ -2397,31 +2413,116 @@
     // The engine that ordinary fields use, on a copy of the document's text. It works out where
     // things are, and Docs does the editing. Null when the text can't be read.
     core(visual = false) {
+      this.nav.invalidateCaches(); // What was typed a moment ago has to count.
       const text = this.nav.extractDocumentText().replace(/\n$/, "");
       const at = this.nav.caretIndex();
       if (!text || !at || at.index < 0 || !this.nav.getFocusPathAndOffset()) return null;
       const marks = {};
       for (const [name, m] of Object.entries(this.marks)) marks[name] = m.index;
-      return Object.assign(Object.create(VimCore.prototype), {
+      const core = Object.assign(Object.create(VimCore.prototype), {
         T: new VimText(text),
         p: Math.min(at.index, text.length),
         st: { marks },
         s: {},
         host: {},
+        lastFind: this.coreFind,
         isVisual: () => visual,
+        mode: () => this.modeAPI.getMode(),
       });
+      core.st.anchor = core.p;
+      if (visual) {
+        // A forward selection ends after the character the cursor is on.
+        const line = core.mode() === "visualLine";
+        core.p = at.focus > at.anchor && !line ? core.T.prev(at.focus) : at.focus;
+        core.st.anchor = at.focus < at.anchor && !line ? core.T.prev(at.anchor) : at.anchor;
+      }
+      return core;
     }
 
-    coreMotion(id, count, withShift, args) {
-      const core = this.core(withShift);
-      const m = core?.motion(id, count, true, args || {}, withShift);
-      if (!m || m.failed || m.p === core.p) return false;
-      const to = m.kind === "in" && withShift ? core.T.next(m.p) : m.p;
-      return this.nav.setCaretIndex(to, withShift);
+    // Moves the selection's end to `p`, keeping the characters (or lines) at both ends inside.
+    selectTo(core, p) {
+      const { T } = core, { anchor } = core.st;
+      if (core.mode() === "visualLine") {
+        const down = T.lineNo(p) >= T.lineNo(anchor);
+        this.nav.setCaretIndex(down ? T.ls(anchor) : T.le(anchor), false);
+        this.nav.setCaretIndex(down ? T.le(p) : T.ls(p), true);
+      } else {
+        this.nav.setCaretIndex(p >= anchor ? anchor : T.next(anchor), false);
+        this.nav.setCaretIndex(p >= anchor ? T.next(p) : p, true);
+      }
     }
 
-    // Selects what an operator covers. Returns true, false if there's nothing there (so nothing may
-    // be deleted), or null if the text can't be read and the caller has to use arrow keys.
+    // Runs one of the engine's commands on the copy and makes the same change in Docs, touching
+    // only the characters that differ. Returns null if the text can't be read.
+    async viaCore(run) {
+      const core = this.core();
+      if (!core) return null;
+      let edit = null, caret = core.p;
+      core.edit = (a, b, str) => {
+        const old = core.T.t.slice(a, b);
+        core.T = new VimText(core.T.t.slice(0, a) + str + core.T.t.slice(b));
+        let head = 0, tail = 0;
+        const max = Math.min(old.length, str.length);
+        while (head < max && old[head] === str[head]) head++;
+        while (tail < max - head && old.at(-1 - tail) === str.at(-1 - tail)) tail++;
+        edit = { a: a + head, b: b - tail, str: str.slice(head, str.length - tail) };
+      };
+      core.commit = (q) => {
+        if (q != null) caret = core.T.clamp(q);
+      };
+      core.record = () => {};
+      run(core);
+      if (edit) {
+        this.pushChangePosition();
+        if (!(await this.applyEdits([edit]))) return false;
+      }
+      this.nav.setCaretIndex(caret, false);
+      return !!edit;
+    }
+
+    // For D, C and Y. Falls back to the End key, which stops at the end of the line on screen.
+    selectToEol(operator, count) {
+      const found = this.selectForOperator({ operator, motion: { id: "line_end" }, count });
+      if (found !== null) return found;
+      Adapter.end({ shift: true });
+      if (count > 1) {
+        repeat(count - 1, () => {
+          Adapter.right({ shift: true });
+          Adapter.end({ shift: true });
+        });
+      }
+      this._lastSelType = "char";
+      return null;
+    }
+
+    // Puts the caret where typing should start. False if the text can't be read.
+    placeForInsert(id) {
+      const core = this.core();
+      if (!core) return false;
+      const { T, p } = core;
+      const to = id === "append_after"
+        ? (T.eol(p) ? p : T.next(p))
+        : id === "insert_start_line"
+        ? T.firstNonBlank(p)
+        : id === "open_above"
+        ? T.ls(p)
+        : T.le(p);
+      this.nav.setCaretIndex(to, false);
+      return true;
+    }
+
+    // Moves like the engine would. Null if the text can't be read.
+    coreMotion(id, count, visual, args, has = true) {
+      const core = this.core(visual);
+      if (!core) return null;
+      const m = core.motion(id, count, has, args || {}, null);
+      this.coreFind = core.lastFind;
+      if (!m || m.p === core.p) return false;
+      if (visual) this.selectTo(core, m.p);
+      else this.nav.setCaretIndex(core.T.clamp(m.p), false);
+      return true;
+    }
+
     // In visual line mode, widens the selection to whole lines, for `op`.
     selectVisualLines(op) {
       if (this.modeAPI.getMode() !== "visualLine") return;
@@ -2451,13 +2552,9 @@
 
     selectForOperator(result) {
       const id = result.motion?.id || "";
-      if (/^(display|screen|page|half_page|scroll|search|repeat_ft)/.test(id)) return null;
+      if (/^(display|screen|page|half_page|scroll|search|paragraph)/.test(id)) return null;
       const core = this.core();
       if (!core) return null;
-      if (/^(find|till)_/.test(id)) {
-        const till = id.startsWith("till"), dir = id.endsWith("next") ? "right" : "left";
-        this.lastFind = { dir, target: result.motion.args?.char, till };
-      }
       let range = null;
       core.operate = (_op, a, b, line) => (range = { a, b, line }, core.p);
       core.commit = core.commitOp = () => {};
@@ -2465,6 +2562,7 @@
       if (r.motion) core.operatorMotion(r);
       else if (r.textobj) core.operatorObject(r);
       else core.operatorSelf(r);
+      this.coreFind = core.lastFind;
       if (!range) return false;
       const { a, b, line } = range;
       this._lastSelType = line ? "line" : "char";
@@ -2609,7 +2707,7 @@
           count: times,
           kind: "change",
           operator: "change",
-          motion: { id: motion.id, args: motion.args || {} },
+          motion: { id: result.motion.id, args: motion.args || {} },
           register: result.register,
         });
       } else {
@@ -3113,7 +3211,6 @@
       let left = 0;
       let guard = 0;
       let foundL = false;
-      let tagName = "";
       while (true) {
         const ch = nav.peekLeftCharN(left + 1);
         if (ch == null) break;
@@ -3167,7 +3264,6 @@
       // returns last n chars of selection.toString() when extended right by n
       const { sel, range } = this.nav.getSelAndRange();
       if (!sel || !range) return "";
-      let prevLen = sel.toString().length || 0;
       for (let i = 0; i < n; i++) sel.modify("extend", "forward", "character");
       const s = sel.toString();
       sel.removeAllRanges();
@@ -3270,7 +3366,6 @@
           // Find the line containing ci.index: [offsets[i], offsets[i+1])
           let curLine = 0;
           for (let i = 0; i < lines.length; i++) {
-            const start = offsets[i];
             const next = (i + 1 < offsets.length) ? offsets[i + 1] : text.length + 1;
             if (ci.index < next) {
               curLine = i;
@@ -3338,156 +3433,39 @@
       return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
 
-    _searchFindAndMove(pattern, dir, times = 1, wordBound = false) {
-      if (!pattern) return;
-      const text = this.nav.extractDocumentText();
-      if (!text) return;
-      const ci = this.nav.caretIndex();
-      if (!ci || ci.index < 0) return;
-      // Build matcher — supports Vim escapes (\c / \C), magic, and word-bound (* and #).
-      // Literals are still treated as literals; regex paths go through vimPatToRegExp so
-      // Vim extensions like \< \> work and magic translates to JS RegExp.
-      let lit = null, re = null;
-      const isRegex = wordBound || /\\[cCvVmM<>+?|(){}\[\]^*.$]/.test(pattern) ||
-        /[*\[\]]/.test(pattern);
-      if (wordBound) {
-        const pat = `\\b${this._escapeRegExp(pattern)}\\b`;
-        re = new RegExp(pat, (this._searchIgnoreCase ? "i" : "") + "g");
-      } else if (isRegex) {
-        // Check for ignorecase override (from \c)
-        let pat = pattern;
-        const forceOn = pat.indexOf("\\c") !== -1;
-        const forceOff = pat.indexOf("\\C") !== -1;
-        if (forceOn || forceOff) {
-          pat = pat.replace(/\\c/g, "").replace(/\\C/g, "");
-          const flag = forceOff ? "" : "i";
-          try {
-            re = this.vimPatToRegExp(pat, flag);
-          } catch (_) {
-            re = null;
-          }
-          if (!re) lit = pat;
-          else {
-            // re ready
-          }
-        } else if (this._searchIgnoreCaseOverride != null) {
-          try {
-            re = this.vimPatToRegExp(pat, this._searchIgnoreCaseOverride ? "i" : "");
-          } catch (_) {
-            lit = pat;
-          }
-          if (re) { /* ok */ }
-          else lit = pat;
-        } else {
-          try {
-            re = this.vimPatToRegExp(pat, this._searchIgnoreCase ? "i" : "");
-          } catch (_) {
-            lit = pat;
-          }
-          if (re) { /* ok */ }
-          else lit = pat;
-        }
-        if (re) {
-          // Use regex path; clear lit so step functions use re
-          lit = null;
-        } else {
-          // Fallback to literal search case-insensitively if ignorecase is set
-          if (this._searchIgnoreCase || this._searchIgnoreCaseOverride) {
-            try {
-              re = new RegExp(this._escapeRegExp(pat), (this._searchIgnoreCase ? "i" : "") + "g");
-              lit = null;
-            } catch (_) {
-              lit = pat;
-              re = null;
-            }
-          } else {
-            lit = pattern;
-          }
-        }
-      } else {
-        // Plain literal
-        if (this._searchIgnoreCase || this._searchIgnoreCaseOverride) {
-          try {
-            re = new RegExp(this._escapeRegExp(pattern), "ig");
-            lit = null;
-          } catch (_) {
-            lit = pattern;
-          }
-        } else {
-          lit = pattern;
-        }
+    // The offset of the match, or -1. Case matters only if the pattern has a capital letter.
+    searchFrom(core, source, dir, times = 1) {
+      const ignore = this._searchIgnoreCaseOverride ?? (this._searchIgnoreCase || undefined);
+      const re = core.compile(source, ignore);
+      let at = core.p;
+      for (let i = 0; i < Math.max(1, times) && at >= 0; i++) {
+        at = core.findPattern(re, at, dir === "forward");
       }
-
-      const stepForward = (startIdx) => {
-        if (lit != null) {
-          if (this._searchIgnoreCase || this._searchIgnoreCaseOverride) {
-            const lowText = text.toLowerCase();
-            return lowText.indexOf(String(lit).toLowerCase(), Math.max(0, startIdx));
-          }
-          return text.indexOf(lit, Math.max(0, startIdx));
-        }
-        re.lastIndex = Math.max(0, startIdx);
-        const m = re.exec(text);
-        return m ? m.index : -1;
-      };
-      const stepBackward = (startIdx) => {
-        if (lit != null) {
-          if (this._searchIgnoreCase || this._searchIgnoreCaseOverride) {
-            const lowText = text.toLowerCase();
-            return lowText.lastIndexOf(String(lit).toLowerCase(), Math.max(0, startIdx));
-          }
-          return text.lastIndexOf(lit, Math.max(0, startIdx));
-        }
-        let idx = -1;
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(text)) && m.index <= Math.max(0, startIdx)) {
-          idx = m.index;
-          if (re.lastIndex === m.index) re.lastIndex++;
-        }
-        return idx;
-      };
-
-      // Wrapping search like real Vim — forward wraps to top, backward wraps to bottom.
-      // Also wraps for n/N across multiple times.
-      let pos = ci.index;
-      let wrapped = false;
-      const doOne = (direction) => {
-        if (direction === "forward") return stepForward(pos + 1);
-        return stepBackward(pos - 1);
-      };
-      let found = -1;
-      for (let i = 0; i < Math.max(1, times); i++) {
-        let idx = doOne(dir);
-        if (idx === -1) {
-          // Try wrap
-          const wrapIdx = (dir === "forward") ? stepForward(0) : stepBackward(text.length);
-          if (wrapIdx !== -1) {
-            idx = wrapIdx;
-            wrapped = true;
-          } else {
-            found = -1;
-            break;
-          }
-        }
-        found = idx;
-        pos = idx;
-      }
-      if (found !== -1) {
-        this._recordJumpBeforeMove();
-        this.moveToCaretIndex(found);
-        this._lastSearch = { pattern, dir };
+      if (at < 0) this._vimMsg("Pattern not found: " + source, true);
+      else {
+        this._lastSearch = { pattern: source, dir };
         this._searchHlCleared = false;
-        if (wrapped) {
-          this._vimMsg(
-            "search hit " + (dir === "forward" ? "BOTTOM" : "TOP") + ", continuing at " +
-              (dir === "forward" ? "TOP" : "BOTTOM"),
-            false,
-          );
-        } else this._vimMsg("/" + pattern, false);
-      } else {
-        this._vimMsg("E486: Pattern not found: " + pattern, true);
+        const forward = dir === "forward";
+        const wrapped = forward ? at <= core.p : at >= core.p;
+        this._vimMsg(
+          wrapped
+            ? `Search wrapped to the ${forward ? "top" : "bottom"}`
+            : (forward ? "/" : "?") + source,
+          false,
+        );
       }
+      return at;
+    }
+
+    _searchFindAndMove(pattern, dir, times = 1) {
+      const visual = this.modeAPI.isVisual();
+      const core = pattern && this.core(visual);
+      if (!core) return;
+      const at = this.searchFrom(core, pattern, dir, times);
+      if (at < 0) return;
+      this._recordJumpBeforeMove();
+      if (visual) this.selectTo(core, at);
+      else this.nav.setCaretIndex(at, false);
     }
 
     async execCommand(id, result) {
@@ -3506,30 +3484,32 @@
           return;
         case "insert_start_line":
           this.startInsert("insert_start_line", count);
-          Adapter.home({});
+          if (!this.placeForInsert(id)) Adapter.home({});
           this.modeAPI.setMode("insert");
           return;
         case "append_after":
           this.startInsert("append_after", count);
-          Adapter.right({});
+          if (!this.placeForInsert(id)) Adapter.right({});
           this.modeAPI.setMode("insert");
           return;
         case "append_end_line":
           this.startInsert("append_end_line", count);
-          Adapter.end({});
+          if (!this.placeForInsert(id)) Adapter.end({});
           this.modeAPI.setMode("insert");
           return;
         case "open_below":
           this.startInsert("open_below", count);
-          Adapter.end({});
+          if (!this.placeForInsert(id)) Adapter.end({});
+          await waitForDocsResponse();
           repeat(count, () => sendKeyEvent("enter", {}));
           this.modeAPI.setMode("insert");
           return;
         case "open_above": {
           this.startInsert("open_above", count);
-          const times = count || 1;
-          for (let i = 0; i < times; i++) {
-            Adapter.home({});
+          const placed = this.placeForInsert(id);
+          await waitForDocsResponse();
+          for (let i = 0; i < (count || 1); i++) {
+            if (!placed || i) Adapter.home({});
             sendKeyEvent("enter", {});
             Adapter.up({});
           }
@@ -3577,8 +3557,20 @@
           const ch = result.command && result.command.args && result.command.args.char;
           if (!ch) return;
           const times = Math.max(1, result.count || 1);
-          repeat(times, () => Adapter.right({ shift: true }));
-          this.insertReplacementText(ch.repeat(times));
+          const core = this.core();
+          if (core) {
+            const { T, p } = core;
+            let end = p;
+            for (let i = 0; i < times; i++) {
+              if (T.eol(end)) return;
+              end = T.next(end);
+            }
+            await this.applyEdits([{ a: p, b: end, str: ch.repeat(times) }]);
+            this.nav.setCaretIndex(p + ch.length * (times - 1), false);
+          } else {
+            repeat(times, () => Adapter.right({ shift: true }));
+            this.insertReplacementText(ch.repeat(times));
+          }
           this.setLastChange({
             type: "command",
             id: "replace_char",
@@ -3596,22 +3588,25 @@
           this.modeAPI.setMode("insert");
           return;
         }
-        case "join_lines": {
-          const times = count || 1;
-          for (let i = 0; i < times; i++) this.joinOnce(true);
-          this.setLastChange({ type: "command", id: "join_lines", count: times });
-          return;
-        }
+        case "join_lines":
         case "join_lines_no_space": {
-          const times = count || 1;
-          for (let i = 0; i < times; i++) this.joinOnce(false);
-          this.setLastChange({ type: "command", id: "join_lines_no_space", count: times });
+          const space = id === "join_lines";
+          this.setLastChange({ type: "command", id, count });
+          for (let i = 0; i < Math.max(1, count - 1); i++) {
+            const done = await this.viaCore((core) => core.join(2, space));
+            if (done === false) return;
+            if (done === null) this.joinOnce(space);
+          }
           return;
         }
         case "substitute_char": {
           this.startInsert({ id: "substitute_char", count, kind: "change" });
-          repeat(count, () => Adapter.right({ shift: true }));
-          this.insertReplacementText("");
+          const r = { operator: "change", motion: { id: "right" }, count };
+          const found = this.selectForOperator(r);
+          if (found === null) repeat(count, () => Adapter.right({ shift: true }));
+          await waitForDocsResponse();
+          if (found === null) this.insertReplacementText("");
+          else this.applyOperator("change", result.register);
           this.modeAPI.setMode("insert");
           return;
         }
@@ -3631,9 +3626,11 @@
         }
         case "substitute_line": {
           this.startInsert({ id: "substitute_line", count, kind: "change" });
-          this.selectWholeLines(count);
-          this.insertReplacementText("");
-          this.modeAPI.setMode("insert");
+          if (this.selectForOperator({ operator: "change", count }) === null) {
+            this.selectWholeLines(count);
+          }
+          await waitForDocsResponse();
+          this.applyOperator("change", result.register);
           return;
         }
         case "change_to_eol": {
@@ -3643,56 +3640,57 @@
             kind: "change",
             register: result.register,
           });
-          Adapter.end({ shift: true });
-          if (count > 1) {
-            repeat(count - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
-          this._lastSelType = "char";
+          if (this.selectToEol("change", count) === false) return;
+          await waitForDocsResponse();
           this.applyOperator("change", result.register);
           return;
         }
         case "delete_to_eol": {
-          Adapter.end({ shift: true });
-          if (count > 1) {
-            repeat(count - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
-          this._lastSelType = "char";
+          if (this.selectToEol("delete", count) === false) return;
+          await waitForDocsResponse();
           this.applyOperator("delete", result.register);
           this.setLastChange({ type: "command", id: "delete_to_eol", count });
           return;
         }
         case "yank_to_eol": {
-          Adapter.end({ shift: true });
-          if (count > 1) {
-            repeat(count - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
-          this._lastSelType = "char";
+          if (this.selectToEol("yank", count) === false) return;
+          await waitForDocsResponse();
           this.applyOperator("yank", result.register);
           return;
         }
         case "delete_char":
+        case "delete_char_back": {
+          this.setLastChange({ type: "command", id, count });
+          const motion = { id: id === "delete_char" ? "right" : "left" };
+          const found = this.selectForOperator({ operator: "delete", motion, count });
+          if (found === false) return;
           this.pushChangePosition();
-          repeat(count, () => Adapter.delete({}));
-          this.setLastChange({ type: "command", id: "delete_char", count });
+          if (found === null) {
+            repeat(count, () => id === "delete_char" ? Adapter.delete({}) : Adapter.backspace({}));
+            return;
+          }
+          await waitForDocsResponse();
+          this.applyOperator("delete", result.register);
           return;
-        case "delete_char_back":
-          this.pushChangePosition();
-          repeat(count, () => Adapter.backspace({}));
-          this.setLastChange({ type: "command", id: "delete_char_back", count });
-          return;
+        }
         case "toggle_case_char": {
           this.pushChangePosition();
           this._lastSelType = "char";
           this.setLastChange({ type: "command", id: "toggle_case_char", count });
+          const found = this.selectForOperator({
+            operator: "toggle_case",
+            motion: { id: "right" },
+            count,
+          });
+          if (found === false) return;
+          if (found) {
+            const end = this.nav.caretIndex().index;
+            await waitForDocsResponse();
+            this.applyOperator("toggle_case", result.register);
+            await waitForDocsResponse();
+            this.nav.setCaretIndex(this.core().T.clamp(end), false);
+            return;
+          }
           repeat(count, () => Adapter.right({ shift: true }));
           // Wait for selection extension to settle before toggling case.
           await waitForDocsResponse();
@@ -3839,7 +3837,6 @@
           const cur = this.nav.caretIndex();
           const dest = this._prevPos.index;
           if (cur && cur.index === dest) return;
-          const before = cur && cur.index;
           this._recordJumpBeforeMove(); // update prev to current before move
           this.moveToCaretIndex(dest);
           return;
@@ -3937,32 +3934,21 @@
           this._searchFindAndMove(ls.pattern, rev, times, false);
           return;
         }
-        case "search_word_forward": {
-          // Determine word under caret and search forward using word boundaries
-          const text = this.nav.extractDocumentText();
-          const ci = this.nav.caretIndex();
-          if (!text || !ci || ci.index < 0) return;
-          // Expand around caret to find contiguous \w word
-          const isWord = (ch) => /[A-Za-z0-9_]/.test(ch || "");
-          let L = ci.index - 1, R = ci.index; // consider char to left as part of word if caret is between
-          while (L >= 0 && isWord(text[L])) L--;
-          while (R < text.length && isWord(text[R])) R++;
-          const word = text.slice(L + 1, R);
-          if (!word) return;
-          this._searchFindAndMove(word, "forward", 1, true);
-          return;
-        }
+        case "search_word_forward":
         case "search_word_backward": {
-          const text = this.nav.extractDocumentText();
-          const ci = this.nav.caretIndex();
-          if (!text || !ci || ci.index < 0) return;
-          const isWord = (ch) => /[A-Za-z0-9_]/.test(ch || "");
-          let L = ci.index - 1, R = ci.index;
-          while (L >= 0 && isWord(text[L])) L--;
-          while (R < text.length && isWord(text[R])) R++;
-          const word = text.slice(L + 1, R);
-          if (!word) return;
-          this._searchFindAndMove(word, "backward", 1, true);
+          const forward = id === "search_word_forward";
+          const visual = this.modeAPI.isVisual();
+          const core = this.core(visual);
+          const at = core?.searchWord(forward, count);
+          if (at == null || at < 0) return;
+          const { pattern } = core.search;
+          this._lastSearch = {
+            pattern: /^\w+$/.test(pattern) ? `\\<${pattern}\\>` : pattern,
+            dir: forward ? "forward" : "backward",
+          };
+          this._recordJumpBeforeMove();
+          if (visual) this.selectTo(core, at);
+          else this.nav.setCaretIndex(at, false);
           return;
         }
 
@@ -3974,7 +3960,12 @@
             if (sel && sel.collapseToEnd) sel.collapseToEnd();
             this.modeAPI.setMode("normal");
           } else {
+            const core = this.core();
             this.modeAPI.setMode("visual");
+            if (core) {
+              core.st.anchor = core.p;
+              this.selectTo(core, core.p);
+            }
           }
           return;
         }
@@ -3987,9 +3978,15 @@
             this.vlDisp = null;
           } else {
             this.modeAPI.setMode("visualLine");
-            // Select current line
-            Adapter.home({});
-            Adapter.end({ shift: true });
+            const core = this.core();
+            if (core) {
+              core.st.anchor = core.p;
+              this.selectTo(core, core.p);
+            } else {
+              // Select current line
+              Adapter.home({});
+              Adapter.end({ shift: true });
+            }
             this.vlDisp = 0;
           }
           return;
@@ -4219,7 +4216,6 @@
     }
 
     shortcut(mods, keyCode, times = 1) {
-      const doc = document;
       const editorIframe = document.querySelector(".docs-texteventtarget-iframe");
       const targetDoc = editorIframe?.contentDocument || document;
       repeat(times, () => {
@@ -4435,7 +4431,7 @@
       } catch (_) {
         try {
           doc.execCommand("insertText", false, replacement);
-        } catch (e) {}
+        } catch (_e) {}
       }
     }
 
@@ -4513,7 +4509,13 @@
     async exSubstitute({ pat, rep, range, global, flags }) {
       const core = this.core();
       if (!core) return this._vimMsg("Turn on Braille support in Docs to use :s", true);
-      const edits = core.substituteEdits({ pat, rep, range, global, ignorecase: /i/.test(flags || "") });
+      const edits = core.substituteEdits({
+        pat,
+        rep,
+        range,
+        global,
+        ignorecase: /i/.test(flags || ""),
+      });
       if (!edits.length) return this._vimMsg("Pattern not found: " + pat, true);
       this.pushChangePosition();
       this._recordJumpBeforeMove();
@@ -4621,48 +4623,21 @@
     }
 
     // Search as operator motion: delete/change/yank to match (d/pat, c/pat, y/pat)
-    searchOperatorPending(operator, pat, dir, count, register, forceIgnore) {
-      try {
-        const saved = this._searchIgnoreCaseOverride;
-        if (forceIgnore != null) this._searchIgnoreCaseOverride = forceIgnore;
-        // Find match
-        const text = this.nav.extractDocumentText();
-        const ci = this.nav.caretIndex();
-        if (!text || !ci || ci.index < 0) {
-          this._searchIgnoreCaseOverride = saved;
-          return;
-        }
-        const stash = pat;
-        const savedLast = this._lastSearch;
-        this._searchFindAndMove(stash, dir, count || 1, false);
-        // _searchFindAndMove already moved caret; now apply operator between old pos and new match
-        // For a faithful operator-motion, select from the start to the match.
-        // Vim's d/pat deletes from cursor to start of match; c/pat changes same.
-        // We already moved; so select previous position to current.
-        const newCi = this.nav.caretIndex();
-        if (newCi && ci && newCi.index !== ci.index) {
-          this.nav.setCaretIndex(Math.min(ci.index, newCi.index), false);
-          this.nav.setCaretIndex(Math.max(ci.index, newCi.index), true);
-          this._lastSelType = "char";
-          this.applyOperator(operator, register);
-          if (operator === "change") {
-            // applyOperator already entered insert for 'change'
-          }
-        }
-        this._searchIgnoreCaseOverride = saved;
-        try {
-          this.setLastChange({
-            type: "operator_search",
-            operator: operator,
-            pat: stash,
-            dir: dir,
-            count: count,
-          });
-        } catch (_) {}
-      } catch (_) {}
+    async searchOperatorPending(operator, pat, dir, count, register, forceIgnore) {
+      const core = this.core();
+      if (!core) return;
+      this._searchIgnoreCaseOverride = forceIgnore ?? undefined;
+      const at = this.searchFrom(core, pat, dir, count || 1);
+      this._searchIgnoreCaseOverride = undefined;
+      if (at < 0 || at === core.p) return;
+      this.nav.setCaretIndex(Math.min(core.p, at), false);
+      this.nav.setCaretIndex(Math.max(core.p, at), true);
+      this._lastSelType = "char";
+      await waitForDocsResponse();
+      this.applyOperator(operator, register);
     }
 
-    stub(name) {}
+    stub(_name) {}
 
     // Expose utilities
     getSelectionInfo() {
