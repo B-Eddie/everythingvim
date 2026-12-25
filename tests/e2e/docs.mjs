@@ -6,6 +6,8 @@
 // - Every row of a wrapped paragraph ends with its last character and a <br role="presentation">
 //   in an uneditable span, and spaces at a paragraph's ends are non-breaking.
 // - Edits show up in the mirror at once.
+// - After an edit only the paragraphs around the cursor are there: as few as one on each side. More
+//   are added when the cursor gets to the edge, and what is selected is always there.
 // It checks our logic. It can't prove that Docs itself hasn't changed.
 import { launch, serve, type } from "./harness.mjs";
 
@@ -26,11 +28,18 @@ function standIn() {
     return parent.appendChild(el);
   };
   let spots = []; // [position, node, offset] for the start of each piece
-  function draw() {
+  let from = 0, to = 0; // The lines that are in the mirror.
+  function draw(edited) {
+    const all = text().split("\n");
+    const lineOf = (i) => text().slice(0, i).split("\n").length - 1;
+    const near = Math.min(lineOf(anchor), lineOf(focus)) - (edited ? 1 : 9);
+    const far = Math.max(lineOf(anchor), lineOf(focus)) + (edited ? 2 : 15);
+    from = Math.max(0, edited ? near : Math.min(from, near));
+    to = Math.min(all.length, edited ? far : Math.max(to, far));
     box.textContent = "";
     spots = [];
-    let at = 0;
-    for (const line of text().split("\n")) {
+    let at = all.slice(0, from).reduce((n, l) => n + l.length + 1, 0);
+    for (const line of all.slice(from, to)) {
       const p = make("p", box, { dir: "ltr" });
       if (!line) {
         spots.push([at, make("span", p), 0]) && make("br", p.firstChild);
@@ -80,8 +89,12 @@ function standIn() {
     r.setEnd(node, offset);
     const ps = [...box.children];
     const p = ps.findIndex((x) => x.contains(node));
-    if (p < 0) return offset ? chars.length : 0;
-    const before = ps.slice(0, p).reduce(
+    const start = text().split("\n").slice(0, from).reduce(
+      (n, l) => n + l.length + 1,
+      0,
+    );
+    if (p < 0) return offset ? chars.length : start;
+    const before = start + ps.slice(0, p).reduce(
       (n, x) => n + x.textContent.length + 1,
       0,
     );
@@ -97,13 +110,17 @@ function standIn() {
     if (skip || !sel.rangeCount) return;
     anchor = where(sel.anchorNode, sel.anchorOffset);
     focus = where(sel.focusNode, sel.focusOffset);
+    const line = (i) => text().slice(0, i).split("\n").length - 1;
+    const [a, b] = [anchor, focus].map(line);
+    const last = text().split("\n").length;
+    if ((Math.min(a, b) <= from && from) || (Math.max(a, b) >= to - 1 && to < last)) draw();
   });
   function put(str) {
     const a = Math.min(anchor, focus), b = Math.max(anchor, focus);
     const tag = chars[a]?.tag && chars[a - 1]?.tag === chars[a].tag ? chars[a].tag : undefined;
     chars.splice(a, b - a, ...[...str].map((ch) => ({ ch, tag })));
     anchor = focus = a + str.length;
-    draw();
+    draw(true);
   }
   function erase(by) {
     if (anchor === focus) {
@@ -121,6 +138,17 @@ function standIn() {
       const le = (t + "\n").indexOf("\n", focus);
       return Math.min(le, rowStart() + ROW - 1);
     };
+    // The row above or below, in the same column if it is long enough.
+    const row = (by) => {
+      const col = focus - rowStart(), was = focus;
+      const edge = by < 0 ? rowStart() - 1 : rowEnd() + 1;
+      if (edge < 0) return 0;
+      if (edge > chars.length) return chars.length;
+      focus = edge;
+      const to = Math.min(rowStart() + col, rowEnd());
+      focus = was;
+      return to;
+    };
     const go = (to) => {
       focus = Math.max(0, Math.min(chars.length, to));
       if (!e.shiftKey) anchor = focus;
@@ -128,8 +156,8 @@ function standIn() {
     };
     if (code === 37) go(e.metaKey ? rowStart() : focus - 1);
     else if (code === 39) go(e.metaKey ? rowEnd() : focus + 1);
-    else if (code === 38) go(e.metaKey ? 0 : rowStart() - 1);
-    else if (code === 40) go(e.metaKey ? chars.length : rowEnd() + 1);
+    else if (code === 38) go(e.metaKey ? 0 : row(-1));
+    else if (code === 40) go(e.metaKey ? chars.length : row(1));
     else if (code === 36) go(rowStart());
     else if (code === 35) go(rowEnd());
     else if (code === 46) erase(1);
@@ -160,7 +188,7 @@ function standIn() {
     }));
     anchor = focus = pos || 0;
     box.focus();
-    draw();
+    draw(true);
   };
   window.getDoc = text;
   window.getTags = () => chars.map((c) => c.tag ? c.tag + c.ch : c.ch).join("");
@@ -171,6 +199,76 @@ const page = `<!doctype html><title>Doc - Google Docs</title><body>
 <script>(${standIn})()</script>`;
 
 const LONG = "lorem ipsum dolor ".repeat(20).trim();
+const many = (n, f = (i) => `line ${i} of it`) => Array.from({ length: n }, (_, i) => f(i));
+const M = many(120),
+  edit = (f) => {
+    const lines = [...M];
+    f(lines);
+    return lines.join("\n");
+  };
+const at = (line, col = 0) => M.slice(0, line).join("\n").length + (line ? 1 : 0) + col;
+// In a long document.
+const long = [
+  [60, "GA!<Esc>", (l) => l[119] += "!"],
+  [60, "ggx", (l) => l[0] = l[0].slice(1)],
+  [60, "xggx", (l) => (l[0] = l[0].slice(1), l[60] = l[60].slice(1))],
+  [60, "xGx", (l) => (l[119] = l[119].slice(1), l[60] = l[60].slice(1))],
+  [60, "30Gdd", (l) => l.splice(29, 1)],
+  [60, "dG", (l) => l.splice(60)],
+  [60, "dgg", (l) => l.splice(0, 61)],
+  [60, "xdG", (l) => l.splice(60)],
+  [60, "40dd", (l) => l.splice(60, 40)],
+  [60, "maggx'ax", (l) => (l[0] = l[0].slice(1), l[60] = l[60].slice(1))],
+  [60, "ma5Gdd'ax", (l) => (l[60] = l[60].slice(1), l.splice(4, 1))],
+  [60, "/line 3 <CR>x", (l) => l[3] = l[3].slice(1)],
+  [60, "x/line 3 <CR>x", (l) => (l[3] = l[3].slice(1), l[60] = l[60].slice(1))],
+  [
+    60,
+    "x/line 1<CR>nx",
+    (l) => (l[101] = l[101].slice(1), l[60] = l[60].slice(1)),
+  ],
+  [60, "vggd", (l) => l.splice(0, 61, l[60].slice(1))],
+  [60, "VGd", (l) => l.splice(60)],
+  [
+    60,
+    ":%s/of/OF/<CR>",
+    (l) => l.forEach((x, i) => l[i] = x.replace("of", "OF")),
+  ],
+  [
+    60,
+    ":g/0 of/d<CR>",
+    (l) => l.splice(0, 120, ...M.filter((x) => !/0 of/.test(x))),
+  ],
+  [60, "yyGp", (l) => l.push(l[60])],
+  [60, "ddggP", (l) => l.unshift(...l.splice(60, 1))],
+  [60, "x~rZ", (l) => l[60] = "IZe 60 of it"],
+  [60, "xgUiwx", (l) => l[60] = "NE 60 of it"],
+  [
+    60,
+    "x3J",
+    (l) => l.splice(60, 3, "ine 60 of it line 61 of it line 62 of it"),
+  ],
+  [60, "w<C-a>x", (l) => l[60] = "line 6 of it"],
+  [60, "onew<Esc>x", (l) => l.splice(61, 0, "ne")],
+  [60, "xddx", (l) => l.splice(60, 2, "ine 61 of it")],
+  [
+    60,
+    "yyppggdd'ax".replace("'a", "62G"),
+    (
+      l,
+    ) => (l.splice(61, 0, "line 60 of it", "line 60 of it"),
+      l.splice(0, 1),
+      l[61] = "ine 60 of it"),
+  ],
+  [60, "xjjjj3dd", (l) => (l[60] = "ine 60 of it", l.splice(64, 3))],
+  [60, "xd3jx", (l) => l.splice(60, 5, "ine 64 of it")],
+  [60, "x5jyyggp", (l) => (l[60] = "ine 60 of it", l.splice(1, 0, l[65]))],
+  [60, "maobc<Esc>gg'ax", (l) => (l[60] = "ine 60 of it", l.splice(61, 0, "bc"))],
+  [60, "xggGx``x", (l) => (l[60] = "ine 60 of it", l[0] = "ine 0 of it", l[119] = "ine 119 of it")],
+  [60, "xvjjdx", (l) => l.splice(60, 3, "ne 62 of it")],
+  [60, "ve<Esc>xggGgvd", (l) => l[60] = l[60].slice(4)],
+  [60, "yypx", (l) => l.splice(61, 0, "ine 60 of it")],
+].map(([line, keys, change]) => [M.join("\n"), at(line), keys, edit(change)]);
 const cases = [
   ["a b", 0, "x", " b"],
   ["one two three", 0, "dw", "two three"],
@@ -268,6 +366,11 @@ const cases = [
   ["one two\nthree", 0, "Gggdw", "two\nthree"],
   ["  one ", 3, "0dw", "one "],
   ["  one two", 0, "/ two<CR>x", "  onetwo"],
+  ["abc\nabc\nabc", 0, "vjd", "bc\nabc"],
+  ["abc\nabc\nabc", 0, "vjjd", "bc"],
+  ["one\ntwo\nthree", 0, "Gx``x", "ne\ntwo\nhree"],
+  ["  one\ntwo\nthree", 0, "Gx''x", "  ne\ntwo\nhree"],
+  ["one two", 0, "ve<Esc>x", "on two"],
   ["one two", 5, "yiwx", "one wo"],
   ["one two", 0, "~~x", "ON two"],
   ["one two", 0, "2~x", "ON two"],
@@ -282,9 +385,13 @@ const cases = [
   ["one two\nthree four", 0, "wD", "one \nthree four"],
 ];
 const only = process.argv[2];
+const part = process.env.PART;
 // Everything twice: at a relaxed pace, and faster than anyone types.
-const jobs = [90, 0].flatMap((delay) => cases.map((c) => [...c, delay]))
-  .filter((c) => !only || c[2] === only);
+const jobs = [90, 0].flatMap((delay) => [...cases, ...long].map((c) => [...c, delay]))
+  .filter((c) =>
+    (!only || c[2] === only) &&
+    (!part || (part === "long") === (c[0].length > 1000))
+  );
 const total = jobs.length;
 async function open(browser) {
   const p = await browser.newPage();
@@ -318,7 +425,7 @@ await Promise.all(Array.from({ length: 5 }, async () => {
       await p.evaluate((t, n) => window.setDoc(t, n), text, pos);
       await type(p, keys, delay);
       let got;
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, i ? 25 : 80));
         if ((got = await p.evaluate(() => window.getDoc())) === want) break;
       }
@@ -334,7 +441,13 @@ await Promise.all(Array.from({ length: 5 }, async () => {
     }
     if (got !== want) {
       bad++;
-      const short = (t) => JSON.stringify(t.replace(LONG, "<LONG>"));
+      const short = (t) => {
+        t = t.replace(LONG, "<LONG>");
+        if (t.length < 300) return JSON.stringify(t);
+        const l = t.split("\n"),
+          odd = l.filter((x, i) => x !== M[i] && !M.includes(x));
+        return `<${l.length} lines, ${l[0]}..${l.at(-1)}, new ones: ${odd.slice(0, 4)}>`;
+      };
       console.log(
         `${keys} @${pos} in ${short(text)}: got ${short(got)} want ${short(want)}`,
       );

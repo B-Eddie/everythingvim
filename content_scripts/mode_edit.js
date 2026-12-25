@@ -548,16 +548,17 @@
   }
 
   function docsExecCmdline() {
-    docsRunCmdline();
-    whileDocsWorksOn(activeExecutor()?.caughtUp?.());
-  }
-  function docsRunCmdline() {
     if (!docsCmdline) return;
-    const type = docsCmdline.type;
-    const raw = docsCmdline.text;
+    const { type, text } = docsCmdline;
     const ex = activeExecutor();
     docsCloseCmdline();
-
+    whileDocsWorks((async () => {
+      await ex?.loadWhole?.(); // Searches and line numbers are about the whole document.
+      docsRunCmdline(type, text, ex);
+      await ex?.caughtUp?.();
+    })());
+  }
+  function docsRunCmdline(type, raw, ex) {
     if (type === "/" || type === "?") {
       const pat = String(raw || "");
       if (!pat) {

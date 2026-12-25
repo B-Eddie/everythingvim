@@ -611,6 +611,7 @@
     };
     visit(root, false);
     const made = { doc, root, starts, ends, spots, text: text.replace(/\u00a0/g, " ") };
+    made.whole = !!mirror?.whole && mirror.doc === doc && mirror.text === made.text;
     made.watcher = new MutationObserver(() => made.stale = true);
     made.watcher.observe(doc.body, { childList: true, subtree: true, characterData: true });
     return mirror = made;
@@ -636,6 +637,51 @@
     while (near.fixed && node.parentNode.isContentEditable === false) node = node.parentNode;
     const at = [...node.parentNode.childNodes].indexOf(node);
     return [node.parentNode, at + (near.fixed && index > near.start ? 1 : 0)];
+  }
+
+  // After an edit, Docs keeps only the paragraphs around the cursor in the mirror: sometimes just one
+  // on each side. It adds more as the cursor moves. MotionExecutor.loadWhole() gets all of them, and
+  // these say which commands stay close enough to do without. The rest work on the whole document.
+  const IN_LINE =
+    /^(left|right|char_|line_start|first_non_blank$|last_non_blank$|find_|till_|repeat_ft|column|middle_of_line|scroll_|screen_|page_|half_page_|display_|paragraph_)/;
+  const NEAR =
+    /^(up|down|word_|WORD_|line_end|last_non_blank_end|(next|prev)_line_start|first_non_blank_down)/;
+  const NEAR_OBJECT = /^(word|WORD|quote)_/;
+  const FAR_COMMAND =
+    /^(jump_|goto_mark|change_(next|prev)$|search_(next|prev|word)|visual_reselect)/;
+
+  // Where a slice of the document lies in its earlier text `old`. `caret` is where the cursor is in
+  // the slice, and `was` where it was in `old`. What was edited is near the cursor, so the slice's
+  // first and last lines are still as they were, unless the cursor is on them: then the document
+  // starts or ends there.
+  function placeSlice(old, slice, caret, was) {
+    let at = 0, end = old.length;
+    const best = (tries, score, off) => {
+      let found = null, most = -1, least = 0;
+      for (const i of tries) {
+        const n = score(i), d = Math.abs(off(i));
+        if (n > most || (n === most && d < least)) [found, most, least] = [i, n, d];
+      }
+      return found;
+    };
+    const breaks = [];
+    for (let i = old.indexOf("\n"); i >= 0; i = old.indexOf("\n", i + 1)) breaks.push(i);
+    if (slice.lastIndexOf("\n", caret - 1) >= 0 && caret > 0) {
+      at = best([0, ...breaks.map((i) => i + 1)], (i) => {
+        let n = 0;
+        while (n < slice.length && old[i + n] === slice[n]) n++;
+        return n;
+      }, (i) => i + caret - was);
+    }
+    const next = slice.indexOf("\n", caret);
+    if (next >= 0 && next < slice.length - 1) {
+      end = best([...breaks.map((i) => i + 1), old.length].filter((i) => i >= at), (i) => {
+        let n = 0;
+        while (n < slice.length && i - n > at && old[i - 1 - n] === slice.at(-1 - n)) n++;
+        return n;
+      }, (i) => i - slice.length - at);
+    }
+    return [at, end];
   }
 
   // Docs has its own cursor. It follows the mirror's selection when the browser reports a change,
@@ -1467,7 +1513,11 @@
       this._jumpIdx = -1;
       this._changeList = [];
       this._changeIdx = -1;
-      this._lastExitPos = null; // { index, path, offset }
+      this._lastExitPos = null; // { index }
+      // Positions that are kept are in the whole document. The mirror starts at `base` in it.
+      this.base = 0;
+      this.edited = null;
+      this.known = null; // { map, text, whole, caret }: the document as far as it was seen
       this._lastSearch = null; // { pattern, dir: 'forward'|'backward' }
       // Load persisted last-exit position (per-document) if available
       try {
@@ -1486,18 +1536,24 @@
       if (docsIsBehind()) await docsCaughtUp();
       await this.run(result);
       await docsCaughtUp();
-      this.placeCursor();
+      await this.placeCursor();
       await docsCaughtUp();
+      this.noteText();
     }
 
     // Puts the cursor where Vim would after a command that ended in normal mode.
-    placeCursor() {
-      const did = this._operated;
+    async placeCursor() {
+      let did = this._operated;
       this._operated = null;
       if (this.modeAPI.getMode() !== "normal") return;
+      this.noteText();
+      if (did && did.at < this.base) await this.loadWhole();
       const core = this.core(), at = this.nav.caretIndex();
       if (!core) return;
       const { T } = core;
+      if (did) {
+        did = { ...did, a: Math.max(0, did.a - this.base), at: Math.max(0, did.at - this.base) };
+      }
       let to = core.p;
       if (did && /^(yank|.*case)$/.test(did.op)) to = did.at;
       else if (did && did.op !== "change" && did.line) to = T.bol(Math.min(did.a, T.n));
@@ -1509,7 +1565,129 @@
       return docsCaughtUp();
     }
 
+    needsWhole(result) {
+      const { kind } = result, operator = kind.startsWith("operator");
+      const near = (n) => {
+        if (n < 2) return false;
+        const { text } = readMirror() || {}, at = this.nav.caretIndex();
+        if (!text || at.index < 0) return false;
+        const lines = (t) => t.split("\n").length - 1;
+        return Math.min(lines(text.slice(0, at.start)), lines(text.slice(at.index)) - 1) < n;
+      };
+      const count = result.count || 1;
+      if (/textobj$/.test(kind)) {
+        return !NEAR_OBJECT.test(result.textobj?.type || "") || near(count);
+      }
+      if (kind === "operator_self") return near(count);
+      if (kind === "command") {
+        const id = result.command?.id || "";
+        return FAR_COMMAND.test(id) || (/line|yank|paste|_eol/.test(id) && near(count));
+      }
+      const id = result.motion?.id || "";
+      if (IN_LINE.test(id) && !(operator && /^(screen|page|half|display|scroll|para)/.test(id))) {
+        return false;
+      }
+      if (!operator && /^(up|down)$/.test(id) && this.modeAPI.getMode() !== "visualLine") {
+        return false;
+      }
+      return !NEAR.test(id) || near(count + (operator && /down$|^next/.test(id) ? 1 : 0));
+    }
+
+    // Has Docs put the whole document in the mirror, by selecting to its start and to its end. Puts
+    // the selection and the view back.
+    async loadWhole() {
+      if (!readMirror() || readMirror().whole) return;
+      await docsCaughtUp();
+      this.noteText();
+      const before = this.nav.caretIndex(), { text } = readMirror();
+      if (before.index < 0) return;
+      const near = (t, i) => [t.slice(Math.max(0, i - 60), i), t.slice(i, i + 60)].join("\0");
+      const here = near(text, before.anchor), length = before.focus - before.anchor;
+      const pane = document.querySelector(".kix-appview-editor"), top = pane?.scrollTop;
+      sendKeyEvent("home", { control: true, shift: true });
+      let at = this.nav.caretIndex().anchor; // Now counted from the document's start.
+      sendKeyEvent("home", { control: true });
+      sendKeyEvent("end", { control: true, shift: true });
+      await docsCaughtUp();
+      const map = readMirror();
+      if (near(map.text, at) !== here) {
+        // In a table, Docs selects whole cells. Look for the place by its text.
+        const [a, b] = here.split("\0"), found = map.text.indexOf(a + b);
+        if (found >= 0) at = found + a.length;
+      }
+      map.whole = true;
+      this.nav.setCaretIndex(at, false);
+      if (length) this.nav.setCaretIndex(at + length, true);
+      await docsCaughtUp();
+      if (pane && pane.scrollTop !== top) pane.scrollTop = top;
+      this.noteText();
+    }
+
+    // Works out where the mirror's text is in the document, and moves the marks and the other kept
+    // positions along with what was edited since the last time.
+    noteText() {
+      const map = readMirror(), was = this.known;
+      if (!map || map === was?.map) {
+        if (map) was.caret = this.base + this.nav.caretIndex().index;
+        return;
+      }
+      const caret = this.nav.caretIndex().index;
+      let { text } = map, base = 0, move = null;
+      const inside = was && !was.whole ? text.indexOf(was.text) : -1;
+      if (inside >= 0) move = (i) => i + inside; // More of it was added.
+      else if (was) {
+        const { edited } = this;
+        const at = edited ? edited.caret - caret : -1;
+        if (!map.whole && at >= 0 && edited.text.startsWith(text, at)) {
+          base = at;
+          text = edited.text;
+        } else if (!map.whole) {
+          const [at, end] = placeSlice(was.text, text, caret, was.caret);
+          base = at;
+          text = was.text.slice(0, at) + text + was.text.slice(end);
+        }
+        const old = was.text, max = Math.min(old.length, text.length);
+        let head = 0, tail = 0;
+        while (head < max && old[head] === text[head]) head++;
+        while (tail < max - head && old.at(-1 - tail) === text.at(-1 - tail)) tail++;
+        if (old !== text) {
+          move = (i) => {
+            if (i <= head) return i;
+            return i >= old.length - tail ? i + text.length - old.length : head;
+          };
+        }
+      }
+      if (move) {
+        const all = [this._prevPos, this._lastExitPos, ...Object.values(this.marks)];
+        for (const pos of new Set([...all, ...this._jumpList, ...this._changeList])) {
+          if (typeof pos?.index === "number") pos.index = move(pos.index);
+        }
+        if (this._lastVisual) {
+          this._lastVisual.start = move(this._lastVisual.start);
+          this._lastVisual.end = move(this._lastVisual.end);
+        }
+      }
+      this.edited = null;
+      this.base = base;
+      this.known = { map, text, whole: map.whole || !!was?.whole, caret: base + caret };
+    }
+
+    // The cursor's position in the document, or -1.
+    position() {
+      this.noteText();
+      const { index } = this.nav.caretIndex();
+      return index < 0 ? -1 : this.base + index;
+    }
+
+    async goTo(position) {
+      this.noteText();
+      const end = this.base + (readMirror()?.text.length || 0);
+      if (position < this.base || position > end) await this.loadWhole();
+      this.nav.setCaretIndex(position - this.base, false);
+    }
+
     async run(result) {
+      if (!this.known?.whole || this.needsWhole(result)) await this.loadWhole();
       if (this.modeAPI.isVisual() && result.command?.id !== "visual_reselect") {
         const mode = this.modeAPI.getMode();
         // Motions move the end of the selection, so only commands and operators end it.
@@ -1884,11 +2062,10 @@
     }
 
     _recordJumpBeforeMove() {
-      const pf = this.nav.getFocusPathAndOffset();
-      const ci = this.nav.caretIndex();
-      if (!ci || ci.index < 0) return;
-      this._prevPos = { index: ci.index };
-      const pos = { index: ci.index, path: pf?.path, offset: pf?.offset };
+      const index = this.position();
+      if (index < 0) return;
+      this._prevPos = { index };
+      const pos = { index };
       const last = this._jumpList[this._jumpList.length - 1];
       if (!last || last.index !== pos.index) this._jumpList.push(pos);
       this._jumpIdx = this._jumpList.length - 1;
@@ -1908,17 +2085,13 @@
     }
 
     jumpToPosition(pos) {
-      if (!pos) return;
-      if (!(pos.path && this.nav.setSelectionByPath(pos.path, pos.offset))) {
-        this.moveToCaretIndex(pos.index);
-      }
+      if (pos) this.moveToCaretIndex(pos.index);
     }
 
     pushChangePosition() {
-      const pf = this.nav.getFocusPathAndOffset();
-      const ci = this.nav.caretIndex();
-      if (!ci || ci.index < 0) return;
-      const pos = { index: ci.index, path: pf?.path, offset: pf?.offset };
+      const index = this.position();
+      if (index < 0) return;
+      const pos = { index };
       const last = this._changeList[this._changeList.length - 1];
       if (!last || last.index !== pos.index) {
         this._changeList.push(pos);
@@ -1936,6 +2109,14 @@
         !/^(display|screen|page|half_page|scroll|search|paragraph)/.test(id) &&
         (line || !/^(up|down)$/.test(id))
       ) {
+        // "``", "'.": places that are remembered without setting a mark.
+        const special = { "`": "prev_pos", "'": "prev_pos", ".": "last_change", "^": "last_exit" };
+        const place = /^mark_/.test(id) && !withShift && special[args?.char];
+        if (place) {
+          return this.execCommand("jump_" + place, {}).then(() => {
+            if (id === "mark_line") this.coreMotion("first_non_blank", 1, false, {});
+          });
+        }
         const jump = /^(first_line|last_line|match_pair|mark_)/.test(id);
         if (jump) this._recordJumpBeforeMove();
         if (this.coreMotion(id, count, this.modeAPI.isVisual(), args, has) !== null) return;
@@ -2208,11 +2389,12 @@
     // The engine that ordinary fields use, on a copy of the document's text. It works out where
     // things are, and Docs does the editing. Null when the text can't be read.
     core(visual = false) {
+      this.noteText();
       const text = this.nav.extractDocumentText().replace(/\n$/, "");
       const at = this.nav.caretIndex();
       if (!text || !at || at.index < 0 || !this.nav.getFocusPathAndOffset()) return null;
       const marks = {};
-      for (const [name, m] of Object.entries(this.marks)) marks[name] = m.index;
+      for (const [name, m] of Object.entries(this.marks)) marks[name] = m.index - this.base;
       const core = Object.assign(Object.create(VimCore.prototype), {
         T: new VimText(text),
         p: Math.min(at.index, text.length),
@@ -2268,9 +2450,10 @@
       run(core);
       if (edit) {
         this.pushChangePosition();
+        caret += this.base;
         if (!(await this.applyEdits([edit]))) return false;
-      }
-      this.nav.setCaretIndex(caret, false);
+        await this.goTo(caret);
+      } else this.nav.setCaretIndex(caret, false);
       return !!edit;
     }
 
@@ -2353,7 +2536,7 @@
       core.operate = (op, a, b, line, _reg, opts) => {
         if (line) a = core.T.ls(a);
         range = { a, b, line };
-        this._operated = { op, a, line, at: opts?.at ?? a };
+        this._operated = { op, a: this.base + a, line, at: this.base + (opts?.at ?? a) };
         return core.p;
       };
       core.commit = core.commitOp = () => {};
@@ -2382,7 +2565,8 @@
       focusEditor();
       const selected = getSelectedText();
       const exact = this._lastSelText;
-      const start = this.nav.caretIndex().start;
+      this.noteText();
+      const start = this.base + this.nav.caretIndex().start;
       this._operated ||= { op, a: start, at: start, line: this._lastSelType === "line" };
       this._lastSelText = null;
       const setReg = (name, text, type) => {
@@ -3212,10 +3396,9 @@
 
     _recordLastExit() {
       try {
-        const pf = this.nav.getFocusPathAndOffset();
-        const ci = this.nav.caretIndex();
-        if (!ci || ci.index < 0) return;
-        const pos = { index: ci.index, path: pf?.path, offset: pf?.offset };
+        const index = this.position();
+        if (index < 0) return;
+        const pos = { index };
         this._lastExitPos = pos;
         this._persistLastExit(pos);
       } catch (_) {}
@@ -3357,8 +3540,9 @@
               if (T.eol(end)) return;
               end = T.next(end);
             }
+            const last = this.base + p + ch.length * (times - 1);
             await this.applyEdits([{ a: p, b: end, str: ch.repeat(times) }]);
-            this.nav.setCaretIndex(p + ch.length * (times - 1), false);
+            await this.goTo(last);
           } else {
             repeat(times, () => Adapter.right({ shift: true }));
             this.insertReplacementText(ch.repeat(times));
@@ -3476,11 +3660,12 @@
           });
           if (found === false) return;
           if (found) {
-            const end = this.nav.caretIndex().index;
+            const end = this.position();
             await docsCaughtUp();
             this.applyOperator("toggle_case", result.register);
             await docsCaughtUp();
-            this.nav.setCaretIndex(this.core().T.clamp(end), false);
+            this.noteText();
+            this.nav.setCaretIndex(this.core().T.clamp(end - this.base), false);
             this._operated = null;
             return;
           }
@@ -3603,10 +3788,8 @@
         // Marks and jumps
         case "set_mark": {
           const ch = result.command && result.command.args && result.command.args.char;
-          const ci = this.nav.caretIndex();
-          if (!ch || !ci || ci.index < 0) return;
-          const pf = this.nav.getFocusPathAndOffset();
-          this.marks[ch] = { index: ci.index, path: pf?.path, offset: pf?.offset };
+          const index = this.position();
+          if (ch && index >= 0) this.marks[ch] = { index };
           return;
         }
         case "jump_mark": {
@@ -3614,9 +3797,7 @@
           const m = ch && this.marks[ch];
           if (!m) return;
           this._recordJumpBeforeMove();
-          if (!(m.path && this.nav.setSelectionByPath(m.path, m.offset))) {
-            this.moveToCaretIndex(m.index);
-          }
+          this.moveToCaretIndex(m.index);
           return;
         }
         case "jump_prev_pos": {
@@ -3743,9 +3924,7 @@
         case "visual_mode": {
           const cm = this.modeAPI.getMode();
           if (cm === "visual") {
-            const { sel } = this.nav.getSelAndRange();
-            if (sel && sel.collapseToEnd) sel.collapseToEnd();
-            this.modeAPI.setMode("normal");
+            this.leaveVisual();
           } else {
             const core = this.core();
             this.modeAPI.setMode("visual");
@@ -3759,10 +3938,7 @@
         case "visual_line_mode": {
           const cm = this.modeAPI.getMode();
           if (cm === "visualLine") {
-            const { sel } = this.nav.getSelAndRange();
-            if (sel && sel.collapseToEnd) sel.collapseToEnd();
-            this.modeAPI.setMode("normal");
-            this.vlDisp = null;
+            this.leaveVisual();
           } else {
             this.modeAPI.setMode("visualLine");
             const core = this.core();
@@ -3879,6 +4055,10 @@
         case "exit_visual_ctrl_c":
         case "exit_insert":
         case "exit_insert_ctrl_c": {
+          if (this.modeAPI.isVisual()) {
+            this.leaveVisual();
+            return;
+          }
           const { sel } = this.nav.getSelAndRange();
           if (sel && sel.collapseToEnd) sel.collapseToEnd();
           this.modeAPI.setMode("normal");
@@ -3950,6 +4130,14 @@
       }
     }
 
+    // Ends visual mode with the cursor on the character it was on.
+    leaveVisual() {
+      const core = this.core(true);
+      if (core) this.nav.setCaretIndex(core.T.clamp(core.p), false);
+      this.modeAPI.setMode("normal");
+      this.vlDisp = null;
+    }
+
     // Puts the cursor where the selection starts.
     dropSelection() {
       const core = this.core(), at = this.nav.caretIndex();
@@ -3974,7 +4162,9 @@
       if (!length || at.index < 0) return;
       // caretIndex() reports the end of a selection, whichever way it was made.
       const end = at.index;
-      this._lastVisual = { start: Math.max(0, end - length), end, mode };
+      this.noteText();
+      const start = this.base + Math.max(0, end - length);
+      this._lastVisual = { start, end: this.base + end, mode };
     }
 
     visualLineDown(count) {
@@ -4102,22 +4292,25 @@
             // insIdx == text.length, payload currently starts without leading newline
             // insert a leading newline before the repeated block
             nav.setCaretIndex(insIdx, false);
+            this.noteText();
+            insIdx += this.base + 1;
             this.insertReplacementText("\n" + repeated.slice(0, -1));
-            insIdx++;
           } else {
             nav.setCaretIndex(insIdx, false);
+            this.noteText();
+            insIdx += this.base;
             this.insertReplacementText(repeated);
           }
           if (cursorStay) {
             await docsCaughtUp();
             try {
-              nav.setCaretIndex(insIdx, false);
+              await this.goTo(insIdx);
             } catch (_) {}
           } else {
             // Vim: after linewise p/P cursor lands on first non-blank of the first pasted line.
             await docsCaughtUp();
             try {
-              nav.setCaretIndex(insIdx, false);
+              await this.goTo(insIdx);
               const d = nav.firstNonBlankForwardDelta();
               if (d > 0) nav.moveRightBy(d, false);
             } catch (_) {}
@@ -4150,9 +4343,8 @@
         core.edit = (a, b, str) => (edit = { a, b, str });
         core.commit = () => {};
         if (!core.increment(delta)) return;
-        return this.applyEdits([edit]).then(() => {
-          this.nav.setCaretIndex(edit.a + edit.str.length - 1, false);
-        });
+        const last = this.base + edit.a + edit.str.length - 1;
+        return this.applyEdits([edit]).then(() => this.goTo(last));
       }
       const { sel, range } = nav.getSelAndRange();
       if (!sel || !range) return;
@@ -4200,6 +4392,16 @@
     }
 
     insertReplacementText(replacement) {
+      this.noteText();
+      const { text } = this.known || {}, { start, index } = this.nav.caretIndex();
+      if (text && index >= 0) {
+        // What the document will be. noteText() needs it where the same line comes twice.
+        const a = this.base + start, str = replacement || "";
+        this.edited = {
+          text: text.slice(0, a) + str + text.slice(this.base + index),
+          caret: a + str.length,
+        };
+      }
       focusEditor();
       const iframe = document.querySelector("iframe.docs-texteventtarget-iframe");
       const doc = iframe?.contentDocument;
@@ -4279,20 +4481,31 @@
     // own characters: rewriting more would strip formatting, links and images. Stops as soon as the
     // document isn't what it should be.
     async applyEdits(edits) {
-      const read = () => {
-        return this.nav.extractDocumentText().replace(/\n$/, "");
-      };
-      let text = read();
+      this.noteText();
+      const from = this.base;
+      const text = () => this.nav.extractDocumentText().replace(/\n$/, "");
+      // One of them is all there is of the other: the mirror may end sooner than it did.
+      const same = (x, y, side) => x[side](y) || y[side](x);
       for (const { a, b, str } of [...edits].sort((x, y) => y.a - x.a)) {
-        const want = text.slice(0, a) + str + text.slice(b);
-        this.nav.setCaretIndex(a, false);
-        if (b > a) this.nav.setCaretIndex(b, true);
+        this.noteText();
+        const end = this.base + text().length;
+        if (from + a - 1 < this.base || from + b > end) await this.loadWhole();
+        this.nav.setCaretIndex(from + a - this.base, false);
+        if (b > a) this.nav.setCaretIndex(from + b - this.base, true);
         await docsCaughtUp();
+        const at = this.nav.caretIndex(), old = text(), map = readMirror();
+        const head = old.slice(Math.max(0, at.start - 80), at.start) + str;
+        const tail = old.slice(at.index, at.index + 80);
+        const done = () => {
+          const now = text(), { index } = this.nav.caretIndex();
+          return readMirror() !== map && same(now.slice(0, index), head, "endsWith") &&
+            same(now.slice(index), tail, "startsWith");
+        };
         this.insertReplacementText(str);
-        for (let i = 0; i < 50 && read() !== want; i++) await sleep(10);
+        for (let i = 0; i < 50 && !done(); i++) await sleep(10);
         await docsCaughtUp();
-        text = read();
-        if (text !== want) {
+        this.noteText();
+        if (!done() && old.slice(at.start, at.index) !== str) {
           this._vimMsg("Stopped: Google Docs didn't apply the change. Undo with u", true);
           return false;
         }
@@ -4339,9 +4552,10 @@
       const edits = core.globalDeleteEdits(pat);
       if (!edits.length) return this._vimMsg("Pattern not found: " + pat, true);
       this.pushChangePosition();
-      const count = core.T.lineCount();
+      const lines = () => this.known.text.replace(/\n$/, "").split("\n").length;
+      const count = lines();
       if (await this.applyEdits(edits)) {
-        const d = count - this.core().T.lineCount();
+        const d = count - lines();
         this._vimMsg(`${d} fewer line${d === 1 ? "" : "s"}`, false);
       }
     }
