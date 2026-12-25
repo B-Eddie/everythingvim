@@ -36,6 +36,8 @@ async function shell(procName, argsArray = []) {
 // Clones and augments the manifest.json that we use for Chrome with the keys needed for Firefox.
 function createFirefoxManifest(manifest) {
   manifest = JSON.parse(JSON.stringify(manifest)); // Deep clone.
+  // Firefox allows 45 characters. Chrome allows 75.
+  manifest.name = "Vim Everywhere: Google Docs & Text Fields";
 
   manifest.permissions = manifest.permissions
     // The favicon permission is not yet supported by Firefox.

@@ -4,7 +4,13 @@ Copy for the Chrome Web Store and Firefox Add-ons. Images are in `store/images`.
 
 ## Name
 
+Chrome:
+
     Vim Everywhere: Vim for Google Docs & Text Fields
+
+Firefox, which allows 45 characters:
+
+    Vim Everywhere: Google Docs & Text Fields
 
 ## Summary
 
