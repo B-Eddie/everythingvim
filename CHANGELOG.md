@@ -1,3 +1,38 @@
+# Changelog
+
+1.1.0
+
+Everything Vim is now called Vim Everywhere. Your settings carry over.
+
+New:
+
+- Text editing was rewritten and is now checked against Vim itself, on more than 500 edits.
+- Edit in place in editors built on ProseMirror, TipTap, Lexical, Slate, Quill, Draft.js and
+  CKEditor. They used to open in a pop-up.
+- `:s`, `:g/…/d` and `:sort` with ranges, in text fields and Google Docs. Formatting is kept.
+- Google Docs: commands now follow the text, not the lines on screen, so `D`, `A`, `o` and `J` work
+  in paragraphs that wrap. Keys typed quickly are no longer lost.
+- A welcome page that covers the basics and Google Docs setup.
+- The help (`?`) lists the editing keys.
+
+Changed:
+
+- Gmail is on by default. To turn it off, add an exclusion in Options.
+- `t` opens the browser's own new tab page.
+- A field you left with `Esc` starts in insert mode when you return to it.
+- Monaco, CodeMirror and Ace keep their own keys.
+- Firefox 128 or later is required.
+
+Fixed:
+
+- The search box and messages had a large dark rectangle behind them on light pages.
+- The block cursor hid the character under it.
+- Large fields no longer freeze when moving by paragraph.
+- Ctrl+C with text selected copies on Windows and Linux.
+- Tabs that were open before you installed work without a reload.
+
+The versions below are Vimium's, which this extension is based on.
+
 2.4.1, 2.4.2 (2026-03-07)
 
 - Fix issue where existing users were mistakenly opted-in to

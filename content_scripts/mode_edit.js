@@ -1867,6 +1867,11 @@
     caretHiddenPrev = "";
   }
 
+  function hasLightText(el) {
+    const [r, g, b] = getComputedStyle(el).color.match(/[\d.]+/g)?.map(Number) || [0, 0, 0];
+    return r * 0.3 + g * 0.6 + b * 0.1 > 128;
+  }
+
   function updateBlockCaretVisible() {
     try {
       if (!blockCaretEl) return;
@@ -1970,6 +1975,9 @@
       blockCaretEl.style.background = mode === "normal"
         ? "var(--color-signal-lime)"
         : "var(--color-syntax-violet)";
+      // Keep the character under the block readable: dark text shows through as it is, and light
+      // text turns dark.
+      blockCaretEl.style.mixBlendMode = hasLightText(el) ? "difference" : "multiply";
 
       // Ensure the blink animation is properly set when not moving
       if (!isMovementInProgress()) {
@@ -2959,6 +2967,7 @@
         setTimeout(() => {
           try {
             if (ed.blur) ed.blur();
+            editorModes.delete(ed); // Coming back to it later means typing in it.
           } catch (_) {}
         }, 0);
       }

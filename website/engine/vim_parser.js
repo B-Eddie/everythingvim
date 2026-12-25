@@ -1,7 +1,6 @@
-// Frozen from content_scripts/vim_edit/vim_parser.js for the website demo.
-// Original editing engines: Vim-For-Textarea / Vim-For-Docs; see repository credits.
-// MIT license: demo-engine-LICENSE.txt. Host changes: no extension API/config fetch; demo-only storage keys.
 (() => {
+  const IS_BROWSER = typeof browser !== "undefined";
+  const API = IS_BROWSER ? browser : chrome;
 
   const PLACEHOLDER_CHAR = "*CHAR*";
 
@@ -243,6 +242,7 @@
               kind: "prefix",
               keys: [...this.buffer],
               count: this._countVal(),
+              hasCount: !!(this.countStr || this.opCountStr),
               opCount: this._opCountVal(),
             };
           }
@@ -282,6 +282,7 @@
               kind: "command",
               command: { id: meta.id, args: { ...this.args }, modes: modes },
               count: this._countVal(),
+              hasCount: !!(this.countStr || this.opCountStr),
               register: this.register,
               keys: [...this.buffer],
             };
@@ -330,9 +331,12 @@
       const allowTextObj = this.haveOperator ||
         (this.runtimeMode === "visual" || this.runtimeMode === "visualLine");
       if (!operatorJustCompleted) {
-        const steppedMotion = this._stepMotionTrie(token);
-        progressed = progressed || steppedMotion.progressed;
-        awaitedChar = awaitedChar || steppedMotion.awaitedChar;
+        // After "di", "t" and "(" name the text object, not the motions of the same name.
+        if (!this.textObjectStarted() || awaitingMotionChar) {
+          const steppedMotion = this._stepMotionTrie(token);
+          progressed = progressed || steppedMotion.progressed;
+          awaitedChar = awaitedChar || steppedMotion.awaitedChar;
+        }
 
         const steppedText = allowTextObj ? this._stepTextObjTrie(token) : { progressed: false };
         progressed = progressed || steppedText.progressed;
@@ -359,6 +363,7 @@
           kind: "command",
           command: { id: meta.id, args: { ...this.args }, modes: meta.modes },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           register: this.register,
           keys: [...this.buffer],
         };
@@ -372,6 +377,7 @@
           operator: this.operatorMeta.id,
           target: this.selfNode.meta.target,
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           opCount: this._opCountVal(),
           register: this.register,
           keys: [...this.buffer],
@@ -389,6 +395,7 @@
           kind: "visual_textobj",
           textobj: { id: meta.id, type: meta.objType, delims: meta.delims },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           keys: [...this.buffer],
         };
         this.reset();
@@ -405,6 +412,7 @@
           operator: this.operatorMeta.id,
           textobj: { id: meta.id, type: meta.objType, delims: meta.delims },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           opCount: this._opCountVal(),
           register: this.register,
           keys: [...this.buffer],
@@ -422,6 +430,7 @@
           kind: "motion",
           motion: { id: meta.id, args: { ...this.args } },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           countSemantic: meta.countSemantic || null,
           register: this.register,
           keys: [...this.buffer],
@@ -440,6 +449,7 @@
           operator: this.operatorMeta.id,
           motion: { id: meta.id, args: { ...this.args } },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           opCount: this._opCountVal(),
           register: this.register,
           keys: [...this.buffer],
@@ -453,6 +463,7 @@
         keys: [...this.buffer],
         operator: this._opInfo(),
         count: this._countVal(),
+        hasCount: !!(this.countStr || this.opCountStr),
         opCount: this._opCountVal(),
       };
     }
@@ -536,15 +547,22 @@
     }
 
     _countVal() {
-      return this.countStr ? parseInt(this.countStr, 10) : 1;
+      return this.countStr ? Math.min(10000, parseInt(this.countStr, 10)) : 1;
     }
     _opCountVal() {
-      return this.opCountStr ? parseInt(this.opCountStr, 10) : undefined;
+      return this.opCountStr ? Math.min(10000, parseInt(this.opCountStr, 10)) : undefined;
     }
     _opInfo() {
       return this.haveOperator ? { id: this.operatorMeta.id } : null;
     }
   }
 
+  async function loadMotionsConfig() {
+    const url = API.runtime.getURL("motions.json");
+    const res = await fetch(url, { cache: "no-cache" });
+    return res.json();
+  }
+
   window.VimMotionParser = VimMotionParser;
+  window.loadVimMotionsConfig = loadMotionsConfig;
 })();

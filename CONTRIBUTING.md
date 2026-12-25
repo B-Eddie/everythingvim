@@ -1,126 +1,66 @@
-# Contributing to Everything Vim
+# Contributing
 
-## Reporting a bug
+Found a bug? [Open an issue](https://github.com/B-Eddie/everythingvim/issues) with the site, your
+browser, the keys you pressed, and what you expected.
 
-File the issue [here](https://github.com/philc/vimium/issues).
+## Running it from source
 
-## Contributing code
+**Chrome:** open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and pick
+this folder.
 
-You'd like to fix a bug or implement a feature? Great! Before getting started, understand Everything
-Vim's design principles and the goals of the maintainers.
+**Firefox:** run `./make.js package`, open `about:debugging#/runtime/this-firefox`, choose **Load
+Temporary Add-on** and pick `dist/firefox/manifest.json`.
 
-### Everything Vim design principles
+You need [Deno](https://deno.land) 2.9 or later for the build and unit tests, and Node for the
+browser tests.
 
-When people first start using Everything Vim, it provides an incredibly powerful workflow
-improvement and it makes them feel awesome. Surprisingly, Everything Vim is applicable to a huge,
-broad population of people, not just users of Vim.
+## How it's put together
 
-In addition to power, a secondary goal of Everything Vim is approachability: minimizing the barriers
-which prevent a new user from feeling awesome. Many of Everything Vim's users haven't used Vim
-before -- about 1 in 5 Chrome Store reviews say this -- and most people have strong web browsing
-habits forged from years of browsing. Given that, it's a great experience when Everything Vim feels
-like a natural addition to Chrome which augments, but doesn't break, the user's current browsing
-habits.
+Page navigation is [Vimium](https://github.com/philc/vimium)'s code. Text editing is ours:
 
-**Principles:**
+| File                                            | What it does                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `content_scripts/mode_edit.js`                  | Gets every key first, and decides who handles it. Draws the block cursor and mode indicator |
+| `content_scripts/vim_edit/vim_core.js`          | Vim itself, working on plain text. No page access                                           |
+| `content_scripts/vim_edit/vim_executor.js`      | Reads and changes text fields, rich text and framework editors                              |
+| `content_scripts/vim_edit/vim_docs_executor.js` | Does the same for Google Docs                                                               |
+| `content_scripts/vim_edit/vim_motions.json`     | The key table. Run `python3 build_scripts/gen_motions_inline.py` after changing it          |
 
-1. **Easy to understand**. Even if you're not very familiar with Vim. The Everything Vim video shows
-   you all you need to know to start using Everything Vim and feel awesome.
-2. **Reliable**. The core feature set works on most sites on the web.
-3. **Immediately useful**. Everything Vim doesn't require any configuration or doc-reading before
-   it's useful. Just watch the video or hit `?`. You can transition into using Everything Vim
-   piecemeal; you don't need to jump in whole-hog from the start.
-4. **Feels native**. Everything Vim doesn't drastically change the way Chrome looks or behaves.
-5. **Simple**. The core feature set isn't overwhelming. This principle is particularly vulnerable as
-   we add to Everything Vim, so it requires our active effort to maintain this simplicity.
-6. **Code simplicity**. Developers find the Everything Vim codebase relatively simple and easy to
-   jump into. This allows more people to fix bugs and implement features.
+Some things to know:
 
-### Which pull requests get merged?
+- `mode_edit.js` has to load before `vimium_frontend.js`, so that it sees keys first.
+- Framework editors (ProseMirror, Slate and so on) keep their own copy of the text. We change it
+  through the browser's input events, wait, and check the result. If the editor refuses, we open the
+  text in a pop-up box and write it back on `Esc`.
+- Google Docs draws text on a canvas. We read it from the hidden copy that Docs makes for Braille
+  displays, and change it by selecting text and sending Docs the same events as typing.
+- Colors come from `lib/theme.js`. Use its variables, not literal colors. All themes are dark.
+- Some setting names still start with `everythingVim`, the old name. Don't rename them, or people
+  lose their settings.
 
-**Goals of the maintainers**
+## Tests
 
-The maintainers of Everything Vim have limited bandwidth, which influences which PRs we can review
-and merge.
+    ./make.js test                 # unit and DOM tests
+    ./make.js check                # formatting and lint
+    ./make.js package              # builds dist/, which the Firefox tests load
+    cd tests/e2e && npm install    # once
 
-Our goals are generally to keep Everything Vim small, maintainable, and really nail the broad appeal
-use cases. This is in contrast to adding and maintaining an increasing number of complex or niche
-features. We recommend those live in forked repos rather than the mainline Everything Vim repo.
+    node parity.mjs textarea       # 532 edits compared with real Vim (needs vim installed)
+    node parity.mjs contenteditable
+    node fields.mjs                # how different sites' fields behave
+    node editors.mjs tiptap slate  # framework editors, by name
+    node docs.mjs                  # Google Docs, against a stand-in page
+    node nav.mjs                   # page navigation and code editors
+    node welcome.mjs               # what a new user sees
+    node site.mjs                  # the website, after ./make.js website
 
-PRs we'll likely merge:
+Set `BROWSER=firefox` to run `fields`, `parity` and `editors` in Firefox. For `nav`, run
+`node nav.mjs firefox`.
 
-- Reflect all of the Everything Vim design principles.
-- Are useful for lots of Everything Vim users.
-- Have simple implementations (straightforward code, few lines of code).
+The Docs tests use a stand-in page, so also try changes to that file in a real document.
 
-PRs we likely won't:
+## Website and store listing
 
-- Violate one or more of our design principles.
-- Are niche.
-- Have complex implementations -- more code than they're worth.
-
-Tips for preparing a PR:
-
-- If you want to check with us first before implementing something big, open an issue proposing the
-  idea. You'll get feedback from the maintainers as to whether it's something we'll likely merge.
-- Try to keep PRs around 50 LOC or less. Bigger PRs create inertia for review.
-
-Here's the rationale behind this policy:
-
-- Everything Vim is a volunteer effort. To make it possible to keep the project up-to-date as the
-  web and browsers evolve, the codebase has to remain small and maintainable.
-- If the maintainers don't use a feature, and most other users don't, then the feature will likely
-  get neglected.
-- Every feature, particularly neglected ones, increase the complexity of the codebase and makes it
-  more difficult and less pleasant to work on.
-- Adding a new feature is only part of the work. Once it's added, a feature must be maintained
-  forever.
-- Everything Vim is a project which suffers from the
-  [stadium model of open source](https://github.com/philc/book-notes/blob/master/engineering/working%20in%20public%20-%20nadia%20eghbal.md#the-structure-of-an-open-source-project-chap-2):
-  there are many users but unfortunately few maintainers. As a result, there is bandwidth to
-  maintain only a limited number of features in the main repo.
-
-### Installing From Source
-
-Everything Vim is written in Javascript. To install Everything Vim from source:
-
-**On Chrome/Chromium:**
-
-1. Navigate to `chrome://extensions`
-1. Toggle into Developer Mode
-1. Click on "Load Unpacked Extension..."
-1. Select the Everything Vim directory you've cloned from Github.
-
-**On Firefox:**
-
-Firefox needs a modified version of the manifest.json that's used for Chrome. To generate this, run
-
-`./make.js write-firefox-manifest`
-
-After that:
-
-1. Open Firefox
-1. Enter "about:debugging" in the URL bar
-1. Click "This Firefox" on the left side
-1. Click "Load Temporary Add-on"
-1. Open the Everything Vim directory you've cloned from Github, and select any file inside.
-
-### Running the tests
-
-Our tests use [shoulda.js](https://github.com/philc/shoulda.js) and
-[Puppeteer](https://github.com/puppeteer/puppeteer). To run the tests:
-
-1. Install [Deno](https://deno.land/) if you don't have it already. Deno 2.9+ is required.
-2. `deno run -A puppeteer browsers install chrome` to install puppeteer
-3. `./make.js test` to build the code and run the tests.
-
-### Coding Style
-
-- Run `deno fmt` at the root of the Everything Vim project to format your code.
-- We generally follow the recommendations from the
-  [Airbnb Javascript style guide](https://github.com/airbnb/javascript).
-- We wrap lines at 100 characters.
-- When writing comments, uppercase the first letter of your sentence, and put a period at the end.
-- We're currently using JavaScript language features from ES2018 or earlier. If we desire to use
-  something introduced in a later version of JavaScript, we need to remember to update the minimum
-  Chrome and Firefox versions required.
+`website/` is the site. `./make.js website` copies in the editor it demonstrates and the command
+reference, so run it after changing either. `store/` has the listing text and the scripts that make
+the store images.

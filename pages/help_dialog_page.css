@@ -126,7 +126,8 @@ h2 {
   color: var(--color-cloud-text);
 }
 
-div[data-group] {
+div[data-group],
+.static-rows {
   display: contents;
 }
 

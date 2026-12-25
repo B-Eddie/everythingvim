@@ -53,10 +53,18 @@ export async function launch(options = {}) {
 export async function launchFirefox() {
   const browser = track(await puppeteer.launch({ browser: "firefox", headless: true }));
   await browser.installExtension(path.join(root, "dist/firefox"));
+  // The welcome tab takes the focus when it opens, so let it do that first.
+  await new Promise((r) => setTimeout(r, 1200));
   return browser;
 }
 
-const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const types = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".jpg": "image/jpeg",
+};
 export function serve(pages, dir = here) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {

@@ -1,119 +1,53 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Privacy Policy — Everything Vim</title>
-<meta name="description" content="Privacy policy for the Everything Vim browser extension." />
-<meta name="robots" content="index, follow" />
-<link rel="canonical" href="privacy.html" />
-<meta property="og:type" content="website" />
-<meta property="og:title" content="Privacy Policy — Everything Vim" />
-<meta property="og:description" content="Privacy policy for the Everything Vim browser extension." />
-<meta property="og:url" content="privacy.html" />
-<meta name="twitter:card" content="summary" />
-<meta name="twitter:title" content="Privacy Policy — Everything Vim" />
-<meta name="twitter:description" content="Privacy policy for the Everything Vim browser extension." />
-<meta name="color-scheme" content="dark" />
-<meta name="theme-color" content="#000000" />
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='2' fill='%23111111'/%3E%3Cpath d='M10 9l6 14 6-14h-3.6L16 14.4 13.6 9z' fill='%23eeeeee'/%3E%3C/svg%3E" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css" />
-<script defer src="https://cdn.vercel-insights.com/v1/script.js"></script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy: Vim Everywhere</title>
+<meta name="description" content="Vim Everywhere works inside your browser and sends nothing to us. What it reads, what it stores and when it connects to other sites.">
+<link rel="canonical" href="https://vim-everywhere.vercel.app/privacy">
+<meta name="theme-color" content="#121317">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
 </head>
-<body class="privacy-page">
-<a class="skip-link" href="#main">Skip to content</a>
-<header class="nav-wrap">
-  <nav class="nav" aria-label="Primary">
-    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">V</span>Everything Vim</a>
-    <div class="install-action"><a class="btn-nav" data-install-primary href="https://chromewebstore.google.com/detail/general-vim/mglliapjiolajkmcfaombcifockgaekc?authuser=0&hl=en" target="_blank" rel="noopener">Add to Chrome</a>
-    <a data-install-secondary href="https://addons.mozilla.org/en-US/firefox/addon/everything-vim/" target="_blank" rel="noopener">Also on Firefox</a></div>
-  </nav>
+<body>
+<header class="bar">
+  <a class="brand" href="/"><img src="/icon.svg" alt="" width="30" height="30">Vim Everywhere</a>
 </header>
-<main id="main" class="privacy-main">
-  <a class="back" href="./">← Everything Vim home</a>
-  <div class="privacy-intro">
-  <p class="eyebrow">Privacy · No tracking</p>
-  <h1>Privacy Policy.</h1>
-  <p class="eff">Effective: September 16, 2026 · Applies to the Everything Vim browser extension.</p>
+<main class="prose">
+  <h1>Privacy policy</h1>
+  <p class="fine">Effective December 25, 2026. Applies to the Vim Everywhere browser extension, which used to be called Everything Vim.</p>
+  <p>The extension runs inside your browser. We have no servers, and it contains no analytics or tracking. We never receive your data.</p>
 
-  <p>Everything Vim works fully offline. We operate no servers, include no analytics or tracking SDKs,
-  and collect nothing about you. This policy describes what the extension accesses on your device
-  and why.</p>
-  </div>
+  <h2>What it stores on your device</h2>
+  <ul>
+    <li><b>Settings, key mappings, exclusions and marks</b> are kept in your browser's extension storage. If you use browser sync, your browser may copy them to your other devices. We can't see them.</li>
+    <li><b>Session data</b>, such as recently used tabs, is removed when you close the browser.</li>
+    <li><b>Backups</b> are files you choose to save.</li>
+  </ul>
 
-  <div class="card">
-    <h2>Data stored on your device</h2>
-    <ul>
-      <li><strong>Settings, key mappings, exclusion rules, and marks</strong> are kept in
-      <code>chrome.storage</code>. Settings and marks use synced storage, so Chrome carries them
-      across your own signed-in devices via your Google account — we never see them.</li>
-      <li><strong>Session data</strong> (recently viewed tabs, in-memory UI state) lives only in
-      <code>chrome.storage.session</code> and disappears when the browser session ends.</li>
-      <li><strong>Backups you export</strong> are JSON files you save yourself, wherever you choose.</li>
-    </ul>
-  </div>
+  <h2>What it reads on your device</h2>
+  <ul>
+    <li><b>History, bookmarks and open tabs</b> are searched on your device when you use the search box or tab commands.</li>
+    <li><b>Page content and the text you edit</b> are read so the keys can work. This includes Google Docs. Page content is not saved or sent anywhere.</li>
+    <li><b>The clipboard</b> is written when you use a copy command. It is read only when you use a command that pastes from it or opens a copied address.</li>
+  </ul>
 
-  <div class="card">
-    <h2>Data read locally, never transmitted</h2>
-    <ul>
-      <li><strong>History, bookmarks, and open tabs</strong> are read on-device to power Vomnibar
-      suggestions, tab commands, and recently-closed-tab restore. Matching happens locally; this
-      data is never sent anywhere.</li>
-      <li><strong>Page content</strong> is processed in memory by content scripts to provide
-      navigation and Vim editing. Text you edit stays in the page. Nothing is exfiltrated.</li>
-      <li><strong>Clipboard</strong> is written only when you explicitly invoke a copy command
-      (e.g. copy current URL); the extension never reads your clipboard.</li>
-      <li><strong>Notifications</strong> are used solely for the one-time “extension upgraded”
-      notice, which you can disable in Options.</li>
-    </ul>
-  </div>
+  <h2>When it connects to the internet</h2>
+  <p>If you type a search in the search box using a search engine keyword, what you type is sent to that search engine to fetch suggestions, just as it would be on its own site. The extension makes no other connections of its own.</p>
 
-  <div class="card">
-    <h2>Network connections</h2>
-    <ul>
-      <li>The extension makes <strong>no connections to developer-operated servers</strong> — there
-      are none.</li>
-      <li>If you use Vomnibar search completion, your keystrokes are sent to the
-      <strong>search engine you configured</strong> (e.g. Google, Wikipedia) to fetch suggestions —
-      exactly as typing in that engine’s own site would. This only happens for engines you set up,
-      and only while you use completion.</li>
-      <li>All other requests target the extension’s own internal (<code>chrome-extension://</code>)
-      resources, such as its stylesheet and key-motion configuration.</li>
-    </ul>
-  </div>
+  <h2>Why it asks for access to all sites</h2>
+  <p>Keyboard navigation and editing have to run on the page you're using. You can exclude any site in Options.</p>
 
-  <div class="card">
-    <h2>Sharing and sale</h2>
-    <p>We do not sell, rent, share, or otherwise disclose any data — there is no data pipeline to
-    disclose from. The extension requests broad host access (<code>&lt;all_urls&gt;</code>) solely
-    so keyboard navigation and editing work on every site you visit.</p>
-  </div>
+  <h2>Sharing</h2>
+  <p>We don't sell or share data, because we don't have any.</p>
 
-  <div class="card">
-    <h2>Children’s privacy</h2>
-    <p>Everything Vim collects no personal information from anyone, including children under 13.</p>
-  </div>
+  <h2>This website</h2>
+  <p>This site may count visits using Vercel Web Analytics, which sets no cookies and doesn't identify you. What you type in the demo box stays on the page.</p>
 
-  <div class="card">
-    <h2>Changes</h2>
-    <p>If this policy changes, the updated version will be posted here with a new effective date.
-    Material changes will also be noted in the extension’s release notes.</p>
-  </div>
-
-  <div class="card">
-    <h2>Contact</h2>
-    <p>Questions? Open an issue at
-    <a class="inline" href="https://github.com/B-Eddie/allinvim/issues">github.com/B-Eddie/allinvim/issues</a>.</p>
-  </div>
+  <h2>Changes and contact</h2>
+  <p>Changes will be posted here with a new date. For questions, <a href="https://github.com/B-Eddie/everythingvim/issues">open an issue on GitHub</a>.</p>
 </main>
-<footer>
-  <div class="foot-inner">
-    <p>Everything Vim — Vim navigation, editing everywhere. · <a href="./">Home</a></p>
-  </div>
-</footer>
-<script src="install.js" defer></script>
+<footer><a href="/">Home</a><a href="https://github.com/B-Eddie/everythingvim">GitHub</a></footer>
 </body>
 </html>

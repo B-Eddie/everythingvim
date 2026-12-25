@@ -80,6 +80,31 @@ await check("gi focuses the field, in insert mode, and Esc Esc leaves it", async
   await sleep(100);
   eq(await p.evaluate(() => document.activeElement.id), "");
 });
+await check("a field that was left with Esc takes typing again", async () => {
+  await p.focus("#i");
+  await type(p, "<Esc><Esc>", 60);
+  await sleep(100);
+  await p.focus("#i");
+  await sleep(100);
+  await type(p, "jk", 30);
+  eq((await p.$eval("#i", (e) => e.value)).includes("jk"), true);
+  await type(p, "<Esc><Esc>", 60);
+  await sleep(100);
+});
+await check("? shows the help over the page, and closes it", async () => {
+  const shown = () =>
+    p.evaluate(() =>
+      [...document.documentElement.children].map((e) => e.shadowRoot?.querySelector("iframe"))
+        .filter((f) => /help/.test(f?.className) && f.getBoundingClientRect().height > 0)
+        .map((f) => getComputedStyle(f).colorScheme).join()
+    );
+  await type(p, "?");
+  await sleep(900);
+  eq(await shown(), "dark");
+  await type(p, "<Esc>");
+  await sleep(300);
+  eq(await shown(), "");
+});
 await check("f shows hints and follows one", async () => {
   await type(p, "f");
   await sleep(400);

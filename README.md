@@ -1,32 +1,60 @@
-# Everything Vim - The Hacker's Browser
+# Vim Everywhere
 
-Everything Vim is a browser extension that provides keyboard-based navigation and control of the web
-in the spirit of the Vim editor.
+Vim keys for the whole browser: real Vim editing in Google Docs, Gmail and every text field, plus
+[Vimium](https://github.com/philc/vimium)'s keyboard navigation for pages, links and tabs. Free and
+open source.
 
-[Watch the demo video](https://www.youtube.com/watch?v=t67Sn0RGK54).
+**Install:**
+[Chrome, Edge, Brave and Arc](https://chromewebstore.google.com/detail/mglliapjiolajkmcfaombcifockgaekc)
+· [Firefox](https://addons.mozilla.org/firefox/addon/everything-vim/) ·
+[Try the editor on the website](https://vim-everywhere.vercel.app)
 
-**Installation instructions:**
+![The search box open over a web page](store/images/4-search.png)
 
-- Chrome:
-  [Chrome web store](https://chromewebstore.google.com/detail/vimium/dbepggeogbaibhgnhhndojpepiihcmeb)
-- Edge:
-  [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/vimium/djmieaghokpkpjfbpelnlkfgfjapaopa)
-- Firefox: [Firefox Add-ons](https://addons.mozilla.org/en-GB/firefox/addon/vimium-ff/)
+If you use Vimium, turn it off after installing this. Both answer the same keys.
 
-To install from source, see [here](CONTRIBUTING.md#installing-from-source).
+Vim Everywhere was called Everything Vim before version 1.1.0.
 
-Everything Vim's Options page can be reached via a link on the help dialog (type `?`) or via the
-button next to Everything Vim on the extension pages of Chrome and Edge (`chrome://extensions`), or
-Firefox (`about:addons`).
+## Editing text
 
-## Keyboard Bindings
+Fields start in insert mode, so typing works as usual. Press `Esc` for normal mode, and `Esc` again
+to leave the field.
 
-Modifier keys are specified as `<c-x>`, `<m-x>`, and `<a-x>` for ctrl+x, meta+x, and alt+x
-respectively. For shift+x and ctrl-shift-x, just type `X` and `<c-X>`. See the next section for how
-to customize these bindings.
+| Keys                                        | What they do                                     |
+| ------------------------------------------- | ------------------------------------------------ |
+| `i` `a` `I` `A` `o` `O`                     | Start typing                                     |
+| `h` `j` `k` `l` `w` `b` `e` `0` `^` `$` `%` | Move                                             |
+| `f` `t` `F` `T` `;` `,` `gg` `G` `{` `}`    | Jump                                             |
+| `d` `c` `y` `>` `<` `gu` `gU`               | Operators, with any motion, count or text object |
+| `iw` `i"` `i(` `it` `ip` and `a…`           | Text objects                                     |
+| `v` `V` `gv` `o`                            | Visual mode                                      |
+| `x` `r` `~` `J` `p` `P` `u` `Ctrl-R` `.`    | Everyday edits, undo and repeat                  |
+| `"a` `m` `` ` `` `q` `@`                    | Registers, marks and macros                      |
+| `/` `?` `n` `N` `*` `#`                     | Search                                           |
+| `:s` `:g/…/d` `:sort` with ranges           | Commands                                         |
 
-Once you have Everything Vim installed, you can see this list of key bindings at any time by typing
-`?`.
+Where it works:
+
+- **Plain text fields:** any `<textarea>` or text `<input>`.
+- **Rich text:** Gmail and other `contenteditable` fields, and editors built on ProseMirror, TipTap,
+  Lexical, Slate, Quill, Draft.js and CKEditor. Formatting is kept.
+- **Google Docs:** see below.
+- **Code editors:** Monaco, CodeMirror and Ace keep their own keys, since most have a Vim mode.
+
+### Google Docs
+
+Docs draws its text as a picture. The extension can read it once accessibility support is on, which
+Google saves to your account:
+
+1. Open a document and choose **Tools > Accessibility**.
+2. Tick **Turn on screen reader support** and **Turn on Braille support**, then click **OK**.
+3. Reload the document and press `Esc`.
+
+Macros don't work in Docs.
+
+## Browsing
+
+Type `?` on any page to see these keys.
 
 Navigating the current page:
 
@@ -109,7 +137,7 @@ Additional advanced browsing commands:
     V       enter visual line mode
     R       Hard reload the page (skip the cache)
 
-Everything Vim supports command repetition so, for example, hitting `5t` will open 5 tabs in rapid
+Vim Everywhere supports command repetition so, for example, hitting `5t` will open 5 tabs in rapid
 succession. `<Esc>` (or `<c-[>`) will clear any partial commands in the queue and will also exit
 insert and find modes.
 
@@ -123,10 +151,10 @@ page.
 
 Enter one of the following key mapping statements per line:
 
-- `map key command`: Maps a key to an Everything Vim command. Overrides Chrome's default behavior
+- `map key command`: Maps a key to an Vim Everywhere command. Overrides Chrome's default behavior
   for that key, if any.
 - `unmap key`: Unmaps a key and restores Chrome's default behavior (if any).
-- `unmapAll`: Unmaps all bindings. This is useful if you want to completely wipe Everything Vim's
+- `unmapAll`: Unmaps all bindings. This is useful if you want to completely wipe Vim Everywhere's
   defaults and start from scratch with your own setup.
 
 Examples:
@@ -138,7 +166,8 @@ Examples:
 - `unmap <c-d>` removes any mapping for ctrl+d and restores Chrome's default behavior.
 - `unmap r` removes any mapping for the r key.
 
-See the [docs](https://vimium.github.io/commands/) for every Everything Vim command and its options.
+See the [command reference](https://vim-everywhere.vercel.app/commands) for every Vim Everywhere
+command and its options.
 
 You can add comments to key mappings by starting a line with `"` or `#`.
 
@@ -155,30 +184,33 @@ The following special keys are available for mapping:
 Shifts are automatically detected so, for example, `<c-&>` corresponds to ctrl+shift+7 on an English
 keyboard.
 
-## How to allow Everything Vim to work on new tab pages
+## New tab pages
 
-- Everything Vim will work on new tab pages which are opened with Everything Vim's `createTab`
-  command (mapped to `t` by default).
-- To have Everything Vim work on <em>all</em> new tab pages opened by the browser (e.g. via `cmd-t`
-  or `ctrl-t` shortcuts), a companion
-  [Vimium New Tab Page extension](https://github.com/philc/vimium-new-tab/) is required.
-- Once that is installed, all new tabs will open a blank Vimium new tab page.
+Browsers don't let extensions run on their own new tab page. To use the keys there, install the
+[Vimium New Tab Page](https://github.com/philc/vimium-new-tab/) extension, which replaces it with a
+blank page.
 
-## More documentation
+## Custom search engines
 
-- [FAQ](https://github.com/philc/vimium/wiki/FAQ)
-- [Command listing](https://vimium.github.io/commands/)
-- [Everything Vim's GitHub wiki](https://github.com/philc/vimium/wiki): documentation for the more
-  advanced features.
+You can give a search engine a keyword in **Options > Custom search engines**, one per line:
+
+    w: https://en.wikipedia.org/w/index.php?title=Special:Search&search=%s Wikipedia
+
+Then press `o`, type `w`, a space and your search. Vim Everywhere asks some sites, Wikipedia
+included, for suggestions as you type. The search text goes to that site only.
+
+## Privacy
+
+The extension has no server, accounts or tracking. See the
+[privacy policy](https://vim-everywhere.vercel.app/privacy).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
-
-## Release Notes
-
-See [CHANGELOG](CHANGELOG.md) for the major changes in each release.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run it from source, how it's put together and how
+to test it. Problems go in the [issue tracker](https://github.com/B-Eddie/everythingvim/issues).
+Changes in each version are in the [changelog](CHANGELOG.md).
 
 ## License
 
-Copyright (c) Phil Crosby, Ilya Sukhar. See [MIT-LICENSE.txt](MIT-LICENSE.txt) for details.
+MIT, see [MIT-LICENSE.txt](MIT-LICENSE.txt). Built on [Vimium](https://github.com/philc/vimium),
+copyright (c) Phil Crosby, Ilya Sukhar.

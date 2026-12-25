@@ -20,9 +20,7 @@
     "jsr:@std/path@~0.213.1": "0.213.1",
     "jsr:@std/streams@^1.0.8": "1.0.8",
     "npm:@puppeteer/browsers@3.0.6": "3.0.6",
-    "npm:jsdom@*": "30.1.0",
     "npm:jsdom@26": "26.0.0",
-    "npm:jsdom@^30.0.1": "30.1.0",
     "npm:json5@*": "2.2.3",
     "npm:json5@^2.2.3": "2.2.3",
     "npm:puppeteer@^25.3.0": "25.3.0"
@@ -782,11 +780,6 @@
       "npm:jsdom@26",
       "npm:json5@^2.2.3",
       "npm:puppeteer@^25.3.0"
-    ],
-    "packageJson": {
-      "dependencies": [
-        "npm:jsdom@^30.0.1"
-      ]
-    }
+    ]
   }
 }

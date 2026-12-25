@@ -279,7 +279,9 @@ iframe.vimium-ui-component-hidden {
 
 iframe.vimium-ui-component-visible {
   display: block;
-  color-scheme: light dark;
+  /* This has to match the pages inside, which are always dark. If it doesn't, the browser paints a
+   * solid background behind the frame. */
+  color-scheme: dark;
 }
 
 iframe.vimium-non-clickable {

@@ -193,7 +193,6 @@ const allCommands = [
         "instead of clicking on the link, perform the specified action.",
     },
     group: "navigation",
-    advanced: true,
   },
 
   {

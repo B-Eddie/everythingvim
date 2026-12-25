@@ -10,9 +10,6 @@
     "test": "./make.js test"
   },
   "license": "MIT",
-  "dependencies": {
-    "jsdom": "^30.0.1"
-  },
   "private": true,
   "homepage": "https://github.com/B-Eddie/everythingvim"
 }

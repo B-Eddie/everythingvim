@@ -403,6 +403,26 @@ task("write-command-listing", [], async () => {
   await shell("./build_scripts/write_command_listing_page.js", []);
 });
 
+desc("Copy the editing scripts and command listing that the website uses into website/");
+task("website", ["write-command-listing"], async () => {
+  const editing = "content_scripts/vim_edit";
+  await shell("rm", ["-rf", "website/engine", "website/commands"]);
+  await shell("mkdir", ["-p", "website/engine"]);
+  await shell("cp", [
+    `${editing}/vim_parser.js`,
+    `${editing}/vim_core.js`,
+    `${editing}/vim_executor.js`,
+    `${editing}/vim_motions_inline.js`,
+    "content_scripts/mode_edit.js",
+    "website/engine/",
+  ]);
+  await shell("cp", ["-R", "dist/command_listing_page", "website/commands"]);
+  // The page is served at /commands, without a slash, so its stylesheets need a base.
+  const page = "website/commands/index.html";
+  const html = await Deno.readTextFile(page);
+  await Deno.writeTextFile(page, html.replace("<head>", '<head><base href="/commands/">'));
+});
+
 desc("Replaces manifest.json with a Firefox-compatible version, for development");
 task("write-firefox-manifest", [], async () => {
   const firefoxManifest = createFirefoxManifest(await parseManifestFile());
