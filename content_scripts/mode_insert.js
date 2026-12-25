@@ -46,6 +46,12 @@ class InsertMode extends Mode {
       if (this.passNextKeyKeys.includes(keyString)) {
         new PassNextKeyMode();
       } else if ((event.type === "keydown") && KeyboardUtils.isEscape(event)) {
+        // Unsupported fields still need native Escape (autocomplete, validation and dialogs).
+        if (
+          this.permanent && globalThis.__EVERYTHINGVIM_CAN_EDIT__ &&
+          (/^(INPUT|TEXTAREA)$/.test(activeElement?.tagName) || activeElement?.isContentEditable) &&
+          !globalThis.__EVERYTHINGVIM_CAN_EDIT__(activeElement)
+        ) return this.passEventToPage;
         if (DomUtils.isFocusable(activeElement)) {
           activeElement.blur();
         }

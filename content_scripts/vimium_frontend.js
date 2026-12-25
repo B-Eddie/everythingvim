@@ -166,6 +166,7 @@ function installModes() {
   Scroller.init();
   FindModeHistory.init();
   new InsertMode({ permanent: true });
+  new GrabBackFocus();
   // Return the normalMode object (for the tests).
   return normalMode;
 }
@@ -246,6 +247,14 @@ function installListener(element, event, callback) {
         onUnload();
         return;
       }
+      if (
+        event.startsWith("key") &&
+        globalThis.__EVERYTHINGVIM_IS_LOCALLY_ENABLED__?.() === false
+      ) return true;
+      if (
+        event.startsWith("key") &&
+        globalThis.__EVERYTHINGVIM_DOCS_OWNS_KEY__?.(arguments[0])
+      ) return true;
       if (isEnabledForUrl) {
         return callback.apply(this, arguments);
       } else {

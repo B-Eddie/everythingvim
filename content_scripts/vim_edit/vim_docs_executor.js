@@ -250,6 +250,15 @@
   }
 
   function findMenuItemElement(item) {
+    // Undo/redo are always available in the toolbar, while Docs creates Edit
+    // menu entries lazily. Avoid silently losing redo before that menu opens.
+    if (item === MENU_ITEMS.undo || item === MENU_ITEMS.redo) {
+      for (const button of document.querySelectorAll('[role="button"][aria-label], button[aria-label]')) {
+        const label = button.getAttribute("aria-label") || "";
+        if ((label === item.fallbackText || label.startsWith(item.fallbackText + " (")) &&
+            button.getAttribute("aria-disabled") !== "true" && !button.disabled) return button;
+      }
+    }
     // Try finding by icon class first (most reliable across languages)
     const iconSelector = `.docs-icon-img.${item.iconClass}`;
     let iconElements = document.querySelectorAll(iconSelector);
@@ -2518,7 +2527,7 @@
     async execOperatorMotion(result) {
       const { operator, count = 1, opCount } = result;
       let motion = result.motion;
-      const times = opCount || count || 1;
+      const times = Math.min(10000, count * (opCount || 1));
       this._lastSelType = "char";
       // Vim quirk: 'cw' and 'cW' behave like 'ce' and 'cE' so trailing whitespace
       // is preserved (lets you change a word without losing the space after it).

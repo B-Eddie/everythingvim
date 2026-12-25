@@ -6,16 +6,17 @@ import "../lib/theme.js";
 import * as bgUtils from "../background_scripts/bg_utils.js";
 import { ExclusionRulesEditor } from "./exclusion_rules_editor.js";
 
-const ActionPage = {
+export const ActionPage = {
   async init() {
     // Is it possible for the current tab's URL to change while this action popup is open?
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     const activeTab = tabs[0];
-    this.tabUrl = activeTab.url;
+    this.tabUrl = activeTab?.url || "";
+    document.querySelector("#optionsLink").href = chrome.runtime.getURL("pages/options.html");
 
     const hideUI = () => {
       document.querySelector("#dialog-body").style.display = "none";
-      document.querySelector("footer").style.display = "none";
+      document.querySelector("footer > div:last-child").style.display = "none";
     };
 
     // In Firefox, prompt the user if they haven't enabled the "all hosts" permission. Vimium needs
@@ -40,7 +41,7 @@ const ActionPage = {
       }
     }
 
-    if (!await this.isVimiumInstalledInTab(activeTab.id)) {
+    if (!activeTab || !await this.isVimiumInstalledInTab(activeTab.id)) {
       hideUI();
       document.querySelector("#not-enabled-error").style.display = "block";
       return;
@@ -57,7 +58,7 @@ const ActionPage = {
       saveButton.disabled = false;
       saveButton.textContent = "Save changes";
       this.syncEnabledKeysCaption();
-      this.showValidationErrors();
+      saveButton.disabled = !this.showValidationErrors();
     };
 
     const defaultPatternForNewRules = this.generateDefaultPattern(this.tabUrl);
@@ -104,11 +105,20 @@ const ActionPage = {
   },
 
   showValidationErrors() {
+    let valid = true;
     const rows = document.querySelectorAll(".rule");
     for (const row of rows) {
       const pattern = row.querySelector("input[name=pattern]").value;
-      const regExp = this.getPatternRegExp(pattern);
       const validationEl = row.querySelector(".validationMessage");
+      let regExp;
+      try {
+        regExp = new RegExp("^" + pattern.replace(/\*/g, ".*") + "$");
+      } catch {
+        row.classList.add("validationError");
+        validationEl.textContent = "Invalid URL pattern";
+        valid = false;
+        continue;
+      }
       const patternMatchesUrl = this.tabUrl.match(regExp);
       if (patternMatchesUrl) {
         row.classList.remove("validationError");
@@ -118,6 +128,7 @@ const ActionPage = {
         validationEl.textContent = "Pattern does not match the current URL";
       }
     }
+    return valid;
   },
 
   showExclusionRulesEditor() {
@@ -136,18 +147,31 @@ const ActionPage = {
   },
 
   async onSave() {
+    if (!this.showValidationErrors()) return;
     let rules = await Settings.get("exclusionRules");
     // Remove any rules which match the current URL, and replace them with the contents of this dialog.
     rules = rules.filter((r) => !this.tabUrl.match(this.getPatternRegExp(r.pattern)));
     rules = rules.concat(ExclusionRulesEditor.getRules());
-    Settings.set("exclusionRules", rules);
     const el = document.querySelector("#save");
+    document.querySelector("#save-status").textContent = "";
     el.disabled = true;
-    el.textContent = "Saved";
+    el.textContent = "Saving…";
+    try {
+      await Settings.set("exclusionRules", rules);
+      el.textContent = "Saved";
+    } catch {
+      el.disabled = false;
+      el.textContent = "Retry save";
+      document.querySelector("#save-status").textContent = "Could not save. Try again.";
+    }
   },
 
   getPatternRegExp(patternStr) {
-    return new RegExp("^" + patternStr.replace(/\*/g, ".*") + "$");
+    try {
+      return new RegExp("^" + patternStr.replace(/\*/g, ".*") + "$");
+    } catch {
+      return /(?!)/;
+    }
   },
 
   // Returns an exclusion pattern which matches the domain of the given URL.
@@ -171,7 +195,7 @@ const ActionPage = {
   },
 };
 
-document.addEventListener("DOMContentLoaded", async () => {
+globalThis.document?.addEventListener("DOMContentLoaded", async () => {
   await Settings.onLoaded();
   ActionPage.init();
 });

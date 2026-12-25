@@ -287,7 +287,7 @@ class Tween {
 
   updateStyle(opacity) {
     this.opacity = opacity;
-    this.styleElement.innerHTML = `\
+    this.styleElement.textContent = `\
 ${this.cssSelector} {
   opacity: ${this.opacity};
 }\

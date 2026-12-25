@@ -744,14 +744,20 @@ const sendRequestHandlers = {
   // reloads asynchronously and can lose the race with this very message).
   // Without caller rules (boot-time refresh), force a storage reload first.
   async refreshEnabledState(request, sender) {
+    // Firefox can retain the original document URL in the message sender
+    // after history.pushState. Query the current tab before confirming state.
+    let url = sender.tab.url;
+    try {
+      url = (await chrome.tabs.get(sender.tab.id)).url || url;
+    } catch (_) {}
     let enabledState;
     if (request && Array.isArray(request.rules)) {
-      enabledState = exclusions.isEnabledForUrl(sender.tab.url, request.rules);
+      enabledState = exclusions.isEnabledForUrl(url, request.rules);
     } else {
       try {
         await Settings.load();
       } catch (_) {}
-      enabledState = exclusions.isEnabledForUrl(sender.tab.url);
+      enabledState = exclusions.isEnabledForUrl(url);
     }
     try {
       updateActionIcon(sender.tab.id, enabledState);
@@ -768,7 +774,7 @@ const sendRequestHandlers = {
         });
       }
     } catch (_) {}
-    return enabledState;
+    return { ...enabledState, url };
   },
 
   async getBrowserInfo() {

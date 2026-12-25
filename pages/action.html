@@ -51,6 +51,11 @@
     </div>
 
     <div id="dialog-body">
+      <p class="quick-start">
+        <strong>Browse:</strong> <kbd>j</kbd>/<kbd>k</kbd> scroll · <kbd>f</kbd> follow a link · <kbd>?</kbd> help.<br>
+        <strong>Edit:</strong> click a text field to type. <kbd>Esc</kbd> enters Vim mode,
+        <kbd>i</kbd> resumes typing, and a second <kbd>Esc</kbd> returns to browsing.
+      </p>
       <div>
         <span id="how-many-enabled">All</span> Everything Vim keys are enabled on this page.
       </div>
@@ -79,13 +84,14 @@
 
     <footer>
       <div class="options-message">
-        See all exclusion rules on the <a id="optionsLink" target="_blank">Options</a> page.
+        Customize shortcuts, themes and exclusions in <a id="optionsLink" target="_blank">Options</a>.
       </div>
       <div>
         <button id="cancel">Cancel</button>
         <button id="save" disabled="true">No changes</button>
       </div>
     </footer>
+    <div id="save-status" role="status" aria-live="polite"></div>
 
     <template id="exclusion-rule-template">
       <tr class="rule">

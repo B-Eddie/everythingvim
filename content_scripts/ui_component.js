@@ -45,12 +45,12 @@ class UIComponent {
     const styleSheet = DomUtils.createElement("style");
     styleSheet.type = "text/css";
     // Default to everything hidden while the stylesheet loads.
-    styleSheet.innerHTML = "iframe {display: none;}";
+    styleSheet.textContent = "iframe {display: none;}";
 
     // Fetch "content_scripts/vimium.css" from chrome.storage.session; the background page caches
     // it there.
     chrome.storage.session.get("vimiumCSSInChromeStorage")
-      .then((items) => styleSheet.innerHTML = items.vimiumCSSInChromeStorage);
+      .then((items) => styleSheet.textContent = items.vimiumCSSInChromeStorage || "");
 
     this.iframeElement.className = className;
 

@@ -535,10 +535,10 @@
     }
 
     _countVal() {
-      return this.countStr ? parseInt(this.countStr, 10) : 1;
+      return this.countStr ? Math.min(10000, parseInt(this.countStr, 10)) : 1;
     }
     _opCountVal() {
-      return this.opCountStr ? parseInt(this.opCountStr, 10) : undefined;
+      return this.opCountStr ? Math.min(10000, parseInt(this.opCountStr, 10)) : undefined;
     }
     _opInfo() {
       return this.haveOperator ? { id: this.operatorMeta.id } : null;

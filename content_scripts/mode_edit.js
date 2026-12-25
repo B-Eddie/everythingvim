@@ -16,8 +16,8 @@
 //   - Page (no editor focused) ......... Vimium navigation owns keys.
 //   - Plain textarea/input/contenteditable . Direct executor, boots INSERT,
 //     Esc -> NORMAL, second Esc blurs back to page navigation.
-//   - Google Docs canvas ............... Synthetic-key executor, boots NORMAL
-//     always (Docs is always editing); insert ops tracked for '.' repeat.
+//   - Google Docs canvas ............... Synthetic-key executor, boots INSERT
+//     by default (Docs is always editing); insert ops tracked for '.' repeat.
 //   - Complex frameworks (CodeMirror 5/6, Monaco, ProseMirror, Lexical,
 //     Slate, Quill, Ace, Draft, CKEditor, TinyMCE) .. Esc escalates to our
 //     OWN overlay textarea where the engine is exact; Esc commits once,
@@ -57,12 +57,9 @@
   const prefs = { position: "corner", docsStyle: "bar" };
   // Last pending-key buffer, preserved across scroll/resize re-renders.
   let lastPending = "";
-  // Google Docs: keystrokes land in a hidden same-origin iframe, but the engine belongs to the
-  // TOP frame -- the only frame holding the Docs toolbar and the braille/screen-reader text
-  // mirror that the executor reads, and the only frame that can own the visible caret and mode
-  // indicator. Child frames therefore forward keys (handleForwardedDocsKey) and keep no state of
-  // their own. Nothing is synced back: a child frame has no mode to report, and publishing its
-  // boot-time default as if it were the engine's mode is what used to override the top frame.
+  // The top frame owns the Docs engine and listens directly to the editing
+  // iframe's native events. Firefox isolates content-script window expandos
+  // between frames, so calling a function on window.top loses those keys.
 
   // ---------- Docs command-line (ported from Vim-For-Docs src/content.js) ----------
   // VFD's most visible feature: an authentic Vim command line. ":", "/" and
@@ -742,10 +739,11 @@
           if (area !== "sync" || !changes) return;
           const obj = {};
           if (changes.everythingVimIndicatorPosition) {
-            obj.everythingVimIndicatorPosition = changes.everythingVimIndicatorPosition.newValue;
+            obj.everythingVimIndicatorPosition = changes.everythingVimIndicatorPosition.newValue ||
+              "corner";
           }
           if (changes.everythingVimDocsIndicator) {
-            obj.everythingVimDocsIndicator = changes.everythingVimDocsIndicator.newValue;
+            obj.everythingVimDocsIndicator = changes.everythingVimDocsIndicator.newValue || "bar";
           }
           if (loadPrefsFromObject(obj)) renderIndicator();
           // Exclusion rules just saved (popup "exclude keys on this page"):
@@ -800,6 +798,9 @@
   // empty passKeys) disable editing; partial passKeys rules leave it alone.
 
   let editEnabledForUrl = true;
+  let editRules = [];
+  let editUrl = null;
+  let editStateRevision = 0;
 
   function contentTabUrl() {
     try {
@@ -840,9 +841,17 @@
     return true;
   }
 
+  // The page-navigation layer also needs the immediate local exclusion
+  // decision while its background confirmation is still in flight.
+  globalThis.__EVERYTHINGVIM_IS_LOCALLY_ENABLED__ = () =>
+    computeLocalExclusion(contentTabUrl(), editRules);
+
   function applyEditEnabledState() {
     try {
       if (!editEnabledForUrl) {
+        if (parser) parser.reset();
+        tempNormal = false;
+        replaceMode = false;
         // Never strand an open overlay on a page vim just left.
         if (overlayIsOpen()) closeOverlay(false);
         hideBlockCaret();
@@ -853,15 +862,16 @@
   }
 
   async function refreshEditEnabledState(freshRules) {
+    const revision = ++editStateRevision;
+    editUrl = contentTabUrl();
+    if (freshRules !== undefined) editRules = Array.isArray(freshRules) ? freshRules : [];
     // 1. Instant local apply from the just-saved rules (same tick as the
     // storage event — no round-trip). This kills the save→test race where
     // the user hits Esc before the background worker cold-starts.
-    if (freshRules !== undefined) {
-      try {
-        editEnabledForUrl = computeLocalExclusion(contentTabUrl(), freshRules);
-        applyEditEnabledState();
-      } catch (_) {}
-    }
+    try {
+      editEnabledForUrl = computeLocalExclusion(editUrl, editRules);
+      applyEditEnabledState();
+    } catch (_) {}
     // 2. Background confirm: authoritative state plus fresh toolbar icon and
     // a forced nav-layer re-check in every frame of the tab. The just-saved
     // rules ride along so the answer can't come from a stale Settings copy.
@@ -874,8 +884,16 @@
           } catch (_) {}
         }
         const resp = await chrome.runtime.sendMessage(msg);
+        if (revision !== editStateRevision || editUrl !== contentTabUrl()) return editEnabledForUrl;
+        if (resp?.url && resp.url !== editUrl) return editEnabledForUrl;
         if (resp && typeof resp.isEnabledForUrl === "boolean") {
           editEnabledForUrl = resp.isEnabledForUrl;
+          if (freshRules === undefined) {
+            const data = await chrome.storage.sync.get(["exclusionRules"]);
+            if (revision !== editStateRevision) return editEnabledForUrl;
+            editRules = data.exclusionRules || globalThis.Settings?.defaultOptions.exclusionRules ||
+              [];
+          }
           applyEditEnabledState();
           return editEnabledForUrl;
         }
@@ -895,7 +913,9 @@
             resolve({});
           }
         });
-        editEnabledForUrl = computeLocalExclusion(contentTabUrl(), data.exclusionRules);
+        if (revision !== editStateRevision) return editEnabledForUrl;
+        editRules = data.exclusionRules || globalThis.Settings?.defaultOptions.exclusionRules || [];
+        editEnabledForUrl = computeLocalExclusion(contentTabUrl(), editRules);
         applyEditEnabledState();
       } catch (_) {}
     }
@@ -914,6 +934,20 @@
   let docsUrlValue = false;
   let docsDomAt = 0;
   let docsDomValue = false;
+  function isDocsEditorFrame() {
+    try {
+      return window.top !== window &&
+        !!window.frameElement?.matches(".docs-texteventtarget-iframe");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // The top engine handles the input frame; native Docs controls handle
+  // their own typing/Escape. Neither should reach Vimium's InsertMode.
+  globalThis.__EVERYTHINGVIM_DOCS_OWNS_KEY__ = (event) =>
+    isDocsEditorFrame() || (isGoogleDocs() && docsNativeFieldHasFocus(event));
+
   function isGoogleDocs() {
     let href = "";
     try {
@@ -942,7 +976,7 @@
       }
       docsDomAt = 0; // new document: re-validate markers
     }
-    if (docsUrlValue) return true;
+    if (docsUrlValue || isDocsEditorFrame()) return true;
     const now = Date.now();
     if (docsDomAt !== 0 && now - docsDomAt < 1000) return docsDomValue;
     docsDomAt = now;
@@ -974,8 +1008,13 @@
   function isTextEditor(el) {
     if (!el) return false;
     try {
-      if (el.disabled || el.readOnly) return false;
+      if (el.disabled || el.readOnly || el.matches?.(":disabled")) return false;
     } catch (_) {}
+    // Virtualized code editors expose only a viewport or a hidden input buffer. Editing that
+    // buffer as the whole document can overwrite code. Leave these to their native Vim keymaps.
+    if (["codemirror5", "codemirror6", "monaco", "ace"].includes(detectComplexEditor(el))) {
+      return false;
+    }
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
       // Hidden fallbacks (e.g. ChatGPT's hidden prompt-textarea) must
       // never resolve as the editor: they can't hold visible focus and
@@ -1020,10 +1059,13 @@
     if (el.isContentEditable) return true;
     try {
       const role = (el.getAttribute("role") || "").toLowerCase();
-      if (role === "textbox" || role === "searchbox") return true;
+      // A role describes semantics, not an editing API.
+      if (role === "textbox" || role === "searchbox") return false;
     } catch (_) {}
     return false;
   }
+
+  globalThis.__EVERYTHINGVIM_CAN_EDIT__ = isTextEditor;
 
   // Rich-editor frameworks own their DOM model; in-place key surgery
   // desyncs it (the same reason Surfingkeys opens an ACE overlay and
@@ -1113,7 +1155,15 @@
       let el = node && node.nodeType === 3 ? node.parentElement : node;
       let guard = 0;
       while (el && guard++ < 12) {
-        if (el.nodeType === 1 && isTextEditor(el)) return el;
+        if (el.nodeType === 1) {
+          if (el.getAttribute("contenteditable") === "false") return null;
+          if (isTextEditor(el)) {
+            if (el.isContentEditable) {
+              while (el.parentElement?.isContentEditable) el = el.parentElement;
+            }
+            return el;
+          }
+        }
         if (el === document.body || el === document.documentElement) break;
         const parent = el.parentElement;
         if (parent) {
@@ -1168,7 +1218,7 @@
   // shortcuts must reach Docs, never the vim engine.
   //
   // The canvas itself can never match here: its keystrokes arrive via the
-  // hidden editing iframe (handleForwardedDocsKey), while this document's
+  // hidden editing iframe (watchDocsInputFrame), while this document's
   // active element is the iframe element — which is not a text editor. So
   // anything that DOES resolve is UI chrome whose keystrokes must pass
   // through untouched. Without this, opening native Find while in normal
@@ -1178,6 +1228,7 @@
     try {
       // Only the top frame hosts Docs UI; the hidden editing iframe has none.
       if (window.top !== window) return false;
+      if (e?.target?.ownerDocument && e.target.ownerDocument !== document) return false;
       let node = null;
       try {
         node = eventTrueTarget(e);
@@ -1254,6 +1305,8 @@
 
   function eventToToken(e) {
     if (!e) return null;
+    // Preserve Alt/AltGraph and Command shortcuts.
+    if (e.altKey || e.metaKey || e.getModifierState?.("AltGraph")) return null;
     const key = typeof e.key === "string" ? e.key : "";
     if (
       e.ctrlKey &&
@@ -1691,6 +1744,7 @@
       const sel = window.getSelection();
       if (!sel || !sel.rangeCount) return null;
       const r = sel.getRangeAt(0).cloneRange();
+      r.setStart(sel.focusNode, sel.focusOffset);
       r.collapse(true);
       let rects = null;
       try {
@@ -1911,8 +1965,8 @@
   // technique). Docs recreates caret nodes constantly, so application is
   // rAF-coalesced, retried with backoff, and re-triggered by a
   // MutationObserver. Top frame only: editing keys land in a hidden iframe
-  // whose document has no visible caret; it forwards state and the top
-  // frame owns all cursor styling.
+  // whose document has no visible caret; the top frame listens to its keys
+  // and owns all cursor styling.
 
   function docsTopFrame() {
     try {
@@ -2382,6 +2436,9 @@
     // source of this state: the engine runs here, so there is no peer frame.
     const cl = (state && state.cmdline) || docsCmdline;
     const msg = (state && state.message) || docsMessage;
+    // These layouts replace the cached mode label. Force the next mode paint
+    // to restore it after submitting/canceling a command or hiding a message.
+    if (cl || msg) lastPaintKey = null;
     // cmdline takes precedence over message
     if (cl) {
       const t = cl.type || ":";
@@ -2522,6 +2579,7 @@
   }
 
   function renderIndicator(pendingKeys) {
+    if (isDocsEditorFrame()) return;
     if (arguments.length > 0) lastPending = pendingKeys || "";
     ensureIndicator();
     if (!indicatorEl) return;
@@ -2562,8 +2620,7 @@
     } catch (_) {}
   }
 
-  // Render Docs state into THIS document. Called locally and (in the top
-  // frame) for peer messages from the hidden editing iframe.
+  // Render the Docs engine state in the top document.
   function renderDocsIndicator(state) {
     ensureIndicator();
     if (!indicatorEl) return;
@@ -2913,6 +2970,17 @@
   function onKeyDown(e) {
     try {
       if (!e.isTrusted || handledKeyEvents.has(e)) return;
+      if (chrome.runtime?.id == null) {
+        editEnabledForUrl = false;
+        applyEditEnabledState();
+        return;
+      }
+      if (contentTabUrl() !== editUrl) {
+        editUrl = contentTabUrl();
+        editEnabledForUrl = computeLocalExclusion(editUrl, editRules);
+        applyEditEnabledState();
+        refreshEditEnabledState(editRules);
+      }
       if (!editEnabledForUrl) {
         // Excluded page ("No Vimium keys are enabled"): pass everything
         // through. Never strand an open overlay behind.
@@ -2925,14 +2993,10 @@
       // these keystrokes. Intercepting them breaks composition windows.
       if (e.isComposing || e.keyCode === 229) return;
       handledKeyEvents.add(e);
-      // Docs routes real keystrokes into its hidden editing iframe. That frame
-      // has no engine of its own to speak of (see the Docs-engine note below
-      // handleForwardedDocsKey), so never gate its forwarding on parser/executor.
+      // Input-frame scripts must yield to the top frame's direct listener.
+      if (isDocsEditorFrame()) return;
       const docsChild = window.top !== window && isGoogleDocs();
-      if (!docsChild && (!parser || !executor)) {
-        dkeys(`early-return parser=${!!parser} executor=${!!executor}`);
-        return;
-      }
+      if (!parser || !executor) return;
       // Overlay owns the keyboard while open — before any yield checks,
       // so a visible HUD/vomnibar can never swallow overlay keys.
       if (overlayIsOpen()) {
@@ -2964,27 +3028,23 @@
       const docs = isGoogleDocs();
 
       if (docs) {
-        if (docsChild) {
-          // Hidden Docs editing iframe: it owns the keystroke but not the
-          // engine. Ask the top frame's engine and swallow the key only when
-          // it consumed it (unconsumed keys must still type into Docs).
-          if (!editEnabledForUrl) return; // excluded page: pass everything through
-          let consumed = false;
-          try {
-            const topHandler = window.top && window.top.__EVERYTHINGVIM_HANDLE_DOCS_KEY__;
-            if (typeof topHandler === "function") consumed = !!topHandler(docsKeyPayload(e));
-          } catch (_) {
-            consumed = false; // top frame unavailable/cross-origin: never trap keys
-          }
-          if (consumed) suppress(e);
-          return;
-        }
+        if (docsChild) return;
         handleDocsKey(e);
         return;
       }
 
       const token = eventToToken(e);
       if (!token) return;
+      const focusedEditor = findEditor(eventTrueTarget(e));
+      if (!focusedEditor) return;
+      if (currentEditor !== focusedEditor) {
+        if (currentEditor) editorModes.set(currentEditor, mode);
+        currentEditor = focusedEditor;
+        parser.reset();
+        tempNormal = false;
+        replaceMode = false;
+        setMode(editorModes.get(focusedEditor) || "insert");
+      }
       dkeys(
         `mode=${mode}`,
         `token=${token}`,
@@ -3107,74 +3167,49 @@
     }
   }
 
-  // ---------- Docs engine placement: run in the TOP frame ----------
-  //
-  // Google Docs routes real keystrokes into a hidden, same-origin editing
-  // iframe (`.docs-texteventtarget-iframe`). Our content script runs in every
-  // frame, so that iframe used to own the Docs engine — but the iframe holds
-  // neither the Docs toolbar (undo/redo click their toolbar buttons) nor the
-  // braille/screen-reader text mirror (GDocsNavigator reads it via
-  // `getExecIframe()`, which looks for `.docs-texteventtarget-iframe` in its
-  // OWN document and finds nothing there). Every motion therefore became a
-  // silent no-op: "u" could not undo, "b" could not move a word back, and so
-  // on. Vim-For-Docs sidesteps this by running the engine only in the top
-  // frame and attaching its keydown handler to the editing iframe
-  // (src/content.js attachKeyListener). We do the equivalent: the child frame
-  // forwards the key to the top frame's engine and swallows it only when that
-  // engine consumed it, so ordinary typing still reaches Docs.
-
-  function docsKeyPayload(e) {
-    try {
-      return {
-        key: typeof e.key === "string" ? e.key : "",
-        code: typeof e.code === "string" ? e.code : "",
-        keyCode: e.keyCode || 0,
-        which: e.which || 0,
-        ctrlKey: !!e.ctrlKey,
-        altKey: !!e.altKey,
-        shiftKey: !!e.shiftKey,
-        metaKey: !!e.metaKey,
-      };
-    } catch (_) {
-      return null;
-    }
-  }
-
-  // Top frame only: process a key forwarded from the hidden editing iframe.
-  // Returns true when the key was consumed, which tells the child frame to
-  // swallow the event.
-  function handleForwardedDocsKey(payload) {
-    if (!payload) return false;
-    // Overlays (vomnibar, hint markers, find bar, help) live in THIS frame;
-    // while one is visible Docs keys belong to Vimium, exactly as they do on
-    // the local path in onKeyDown.
-    if (vimiumOverlayActive()) return false;
-    let consumed = false;
-    try {
-      const fake = {
-        key: payload.key || "",
-        code: payload.code || "",
-        keyCode: payload.keyCode || 0,
-        which: payload.which || 0,
-        ctrlKey: !!payload.ctrlKey,
-        altKey: !!payload.altKey,
-        shiftKey: !!payload.shiftKey,
-        metaKey: !!payload.metaKey,
-        isTrusted: true,
-        isComposing: false,
-        target: null,
-        composedPath: () => [],
-        // handleDocsKey() consumes a key by calling suppress(e). Route that to
-        // a flag so the child frame learns whether to swallow the event.
-        preventDefault() {
-          consumed = true;
-        },
-        stopPropagation() {},
-        stopImmediatePropagation() {},
-      };
-      handleDocsKey(fake);
-    } catch (_) {}
-    return consumed;
+  // Listen from the engine's sandbox to the same-origin input frame itself.
+  // Native events stay trusted and synchronous: consumed keys can be stopped
+  // before Docs handles them, without exporting functions or accepting page
+  // messages as commands. Reattach after iframe replacement or navigation.
+  function watchDocsInputFrame() {
+    if (!docsTopFrame()) return;
+    const attached = new WeakSet();
+    const attach = () => {
+      if (!isGoogleDocs()) return;
+      for (const frame of document.querySelectorAll(".docs-texteventtarget-iframe")) {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc?.defaultView || attached.has(doc)) continue;
+          attached.add(doc);
+          doc.defaultView.addEventListener("keydown", (event) => {
+            if (!frame.isConnected || frame.contentDocument !== doc) return;
+            onKeyDown(event);
+          }, true);
+        } catch (_) {
+          // Cross-origin/temporarily unavailable frames retain native input.
+        }
+      }
+    };
+    document.addEventListener("load", (event) => {
+      if (event.target?.matches?.(".docs-texteventtarget-iframe")) attach();
+    }, true);
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "attributes" && record.target.tagName === "IFRAME") {
+          attach();
+          return;
+        }
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1 && (node.matches("iframe") || node.querySelector("iframe"))) {
+            attach();
+            return;
+          }
+        }
+      }
+    }).observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["class"],
+    });
+    attach();
   }
 
   function handleDocsKey(e) {
@@ -3424,6 +3459,8 @@
   let overlayTarget = null; // original element being edited
   let overlayTargetKind = null;
   let overlayTargetCaret = 0;
+  let overlayInitialText = "";
+  let overlayCommitting = false;
 
   function overlayIsOpen() {
     return !!overlayHost && !!overlayArea;
@@ -3435,7 +3472,7 @@
   function editorAttached(el) {
     try {
       if (!el) return false;
-      if (document.contains(el)) return true;
+      if (el.isConnected && el.ownerDocument === document) return true;
       if (el === overlayArea && overlayHost && overlayHost.isConnected) return true;
       if (el === overlayArea && typeof el.isConnected === "boolean" && el.isConnected) return true;
     } catch (_) {}
@@ -3719,6 +3756,7 @@
         overlayTargetCaret = 0;
       }
       const initial = readOriginalText(resolved, kind);
+      overlayInitialText = initial;
 
       overlayHost = document.createElement("div");
       overlayHost.setAttribute("data-everythingvim-overlay", "1");
@@ -3758,6 +3796,9 @@
         ".aiv-status b{color:var(--color-signal-lime);font-weight:400;}";
       const panel = document.createElement("div");
       panel.className = "aiv-panel";
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+      panel.setAttribute("aria-label", "Everything Vim text editor");
       const chrome = document.createElement("div");
       chrome.className = "aiv-chrome";
       ["#ff5f57", "#febc20", "#28c840"].forEach((c) => {
@@ -3794,13 +3835,17 @@
 
       overlayArea = document.createElement("textarea");
       overlayArea.className = "aiv-area";
+      overlayArea.setAttribute("aria-label", "Text to edit");
       overlayArea.setAttribute("spellcheck", "false");
       overlayArea.value = initial;
       panel.appendChild(overlayArea);
 
       const status = document.createElement("div");
       status.className = "aiv-status";
-      status.innerHTML = "<b>ESC</b>&nbsp;save &nbsp;·&nbsp; <b>CTRL-C</b>&nbsp;discard";
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      status.textContent =
+        "Esc saves · Ctrl-C discards · Plain text replaces the original formatting";
       panel.appendChild(status);
 
       shadow.appendChild(style);
@@ -3843,7 +3888,7 @@
   }
 
   function commitOverlayText(target, kind, text) {
-    if (!target) return;
+    if (!target || !target.isConnected || !isTextEditor(target)) return false;
     try {
       // CodeMirror 5 hides its textarea: go through its API (setValue +
       // save flushes back into the textarea, per CM docs).
@@ -3861,7 +3906,7 @@
             try {
               if (typeof cm.focus === "function") cm.focus();
             } catch (_) {}
-            return;
+            return true;
           }
         } catch (_) {}
       }
@@ -3869,7 +3914,7 @@
         const inp = overlayInput();
         const caret = Math.max(0, Math.min(overlayTargetCaret, text.length));
         if (inp && inp.commitInputValue) {
-          inp.commitInputValue(target, text, caret, "insertFromPaste", text);
+          if (!inp.commitInputValue(target, text, caret, "insertFromPaste", text)) return false;
         } else {
           try {
             target.value = text;
@@ -3888,7 +3933,7 @@
             target.focus();
           } catch (_) {}
         }
-        return;
+        return target.value === text;
       }
       // Complex contenteditable: single full-replace through the browser
       // editing pipeline so the framework model stays consistent.
@@ -3911,6 +3956,8 @@
           target.focus();
         } catch (_) {}
       }
+      const inp = overlayInput();
+      if (inp && !inp.fireBeforeInput(target, "insertFromPaste", text)) return false;
       let done = false;
       try {
         const sel = window.getSelection();
@@ -3928,22 +3975,12 @@
       } catch (_) {
         done = false;
       }
-      if (done) {
-        fireCommitEvents();
-      } else {
-        try {
-          const inp = overlayInput();
-          if (inp) {
-            inp.fireInputEvents(target, "insertFromPaste", text);
-          } else {
-            target.dispatchEvent(new Event("input", { bubbles: true }));
-          }
-          try {
-            target.dispatchEvent(new Event("change", { bubbles: true }));
-          } catch (_) {}
-        } catch (_) {}
-      }
-    } catch (_) {}
+      if (!done) return false;
+      fireCommitEvents();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function closeOverlay(commit) {
@@ -3953,6 +3990,31 @@
     } catch (_) {}
     const target = overlayTarget;
     const kind = overlayTargetKind;
+    if (commit && text !== overlayInitialText) {
+      const unchanged = target && target.isConnected &&
+        readOriginalText(target, kind) === overlayInitialText;
+      let saved = false;
+      if (unchanged) {
+        overlayCommitting = true;
+        try {
+          saved = commitOverlayText(target, kind, text);
+        } finally {
+          overlayCommitting = false;
+        }
+      }
+      if (!saved) {
+        const status = overlayHost?.shadowRoot?.querySelector(".aiv-status");
+        if (status) {
+          status.textContent = unchanged
+            ? "The page rejected this edit. Your text is still here; copy it or discard."
+            : "The original field changed or closed. Your text is still here; copy it or discard.";
+        }
+        try {
+          overlayArea.focus();
+        } catch (_) {}
+        return;
+      }
+    }
     try {
       if (overlayHost && overlayHost.remove) overlayHost.remove();
     } catch (_) {}
@@ -3965,10 +4027,11 @@
     } catch (_) {}
     tempNormal = false;
     replaceMode = false;
-    if (commit && target) commitOverlayText(target, kind, text);
+
     currentEditor = null;
     try {
-      if (target && document.contains(target)) {
+      if (target && target.isConnected) {
+        target.focus({ preventScroll: true });
         currentEditor = isTextEditor(target) ? target : null;
         setMode("insert");
       } else {
@@ -4029,6 +4092,7 @@
       "focusin",
       (e) => {
         try {
+          if (overlayCommitting) return;
           if (overlayIsOpen()) {
             // Shadow-aware: for document listeners e.target is retargeted
             // to overlayHost, never the inner textarea. Use the composed
@@ -4067,11 +4131,11 @@
             }
             return;
           }
-          // Google Docs top frame: leaving the editing iframe focuses
-          // toolbars/menus (non-editors). Re-render local state so a stale
-          // peer display from the iframe doesn't stick.
-          if (isGoogleDocs() && window.top === window) {
+          // Docs chrome (Find, rename, comments) must not reset the document
+          // engine mode when it gains focus. The iframe has no local engine.
+          if (isGoogleDocs()) {
             renderIndicator();
+            return;
           }
           // e.target may be a shadow host; resolve via the composed path to
           // the real inner editor.
@@ -4090,10 +4154,24 @@
             return;
           }
           editorHasFocus = true;
+          // Notion moves focus between text leaves inside one editing host.
+          // That is document navigation, not entry into a new field: keep the
+          // current Vim mode and pending state, including counted motions.
+          if (
+            editor === currentEditor && editor.matches?.(".whenContentEditable") &&
+            editor.closest(".notion-selectable-container")
+          ) {
+            renderIndicator("");
+            scheduleBlockCaret();
+            return;
+          }
           if (currentEditor && currentEditor !== editor) {
             editorModes.set(currentEditor, mode);
           }
           currentEditor = editor;
+          if (parser) parser.reset();
+          tempNormal = false;
+          replaceMode = false;
           const saved = editorModes.get(editor);
           setMode(saved !== undefined ? saved : "insert");
         } catch (_) {}
@@ -4208,13 +4286,6 @@
       rebuildDocsBoundCtrlTokens(cfg);
       injectDocsPageScript();
       try {
-        // Expose the Docs key handler for the hidden editing iframe. Only the
-        // top frame runs the Docs engine (toolbar + text mirror live here).
-        if (isGoogleDocs() && window.top === window) {
-          window.__EVERYTHINGVIM_HANDLE_DOCS_KEY__ = handleForwardedDocsKey;
-        }
-      } catch (_) {}
-      try {
         window.__VIM_SHOWMSG__ = function (t, isErr) {
           docsShowMessage(t, !!isErr);
         };
@@ -4304,12 +4375,14 @@
       // Insert mode is also what puts Docs' own thin blinking caret back (see
       // updateDocsBlockCursor).
       setMode("insert");
+      watchDocsInputFrame();
       const editor = findEditor();
       if (editor) {
         currentEditor = editor;
         editorHasFocus = true;
       }
       renderIndicator("");
+      document.documentElement.dataset.everythingvimEditReady = "true";
     } catch (err) {
       try {
         const message = (err && err.message) || String(err || "");
