@@ -580,6 +580,82 @@
         "z",
         "<C-D>"
       ]
+    },
+    {
+      "id": "sentence_fwd",
+      "keys": [
+        ")"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "sentence_back",
+      "keys": [
+        "("
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "column",
+      "keys": [
+        "|"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "next_line_start",
+      "keys": [
+        "+"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "next_line_start",
+      "keys": [
+        "<CR>"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "prev_line_start",
+      "keys": [
+        "-"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "char_fwd",
+      "keys": [
+        " "
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "char_back",
+      "keys": [
+        "<BS>"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "mark_exact",
+      "keys": [
+        "`",
+        "<char>"
+      ],
+      "args": [
+        "char"
+      ]
+    },
+    {
+      "id": "mark_line",
+      "keys": [
+        "'",
+        "<char>"
+      ],
+      "args": [
+        "char"
+      ]
     }
   ],
   "textObjects": [
@@ -902,6 +978,54 @@
         "<",
         ">"
       ]
+    },
+    {
+      "id": "i)",
+      "keys": [
+        "i",
+        ")"
+      ],
+      "type": "pair"
+    },
+    {
+      "id": "a)",
+      "keys": [
+        "a",
+        ")"
+      ],
+      "type": "pair"
+    },
+    {
+      "id": "i{",
+      "keys": [
+        "i",
+        "{"
+      ],
+      "type": "pair"
+    },
+    {
+      "id": "a{",
+      "keys": [
+        "a",
+        "{"
+      ],
+      "type": "pair"
+    },
+    {
+      "id": "i}",
+      "keys": [
+        "i",
+        "}"
+      ],
+      "type": "pair"
+    },
+    {
+      "id": "a}",
+      "keys": [
+        "a",
+        "}"
+      ],
+      "type": "pair"
     }
   ],
   "commands": [
@@ -1186,7 +1310,9 @@
         "v"
       ],
       "modes": [
-        "normal"
+        "normal",
+        "visual",
+        "visualLine"
       ]
     },
     {
@@ -1195,7 +1321,9 @@
         "V"
       ],
       "modes": [
-        "normal"
+        "normal",
+        "visual",
+        "visualLine"
       ]
     },
     {
@@ -1748,15 +1876,6 @@
       ]
     },
     {
-      "id": "stop_macro_recording",
-      "keys": [
-        "q"
-      ],
-      "modes": [
-        "normal"
-      ]
-    },
-    {
       "id": "play_macro",
       "keys": [
         "@",
@@ -1885,42 +2004,260 @@
       ]
     },
     {
-      "id": "substitute",
+      "id": "visual_join",
       "keys": [
-        ":",
-        "s",
+        "J"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_join_no_space",
+      "keys": [
+        "g",
+        "J"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_replace_char",
+      "keys": [
+        "r",
         "<char>"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_reindent",
+      "keys": [
+        "="
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_format",
+      "keys": [
+        "g",
+        "q"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_format",
+      "keys": [
+        "g",
+        "w"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_toggle_case",
+      "keys": [
+        "g",
+        "~"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_lowercase",
+      "keys": [
+        "g",
+        "u"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_uppercase",
+      "keys": [
+        "g",
+        "U"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_change",
+      "keys": [
+        "C"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_change",
+      "keys": [
+        "S"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_change",
+      "keys": [
+        "R"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_delete",
+      "keys": [
+        "D"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_delete",
+      "keys": [
+        "X"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_yank",
+      "keys": [
+        "Y"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "visual_reselect",
+      "keys": [
+        "g",
+        "v"
+      ],
+      "modes": [
+        "normal"
+      ]
+    },
+    {
+      "id": "search_forward",
+      "keys": [
+        "/"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ]
+    },
+    {
+      "id": "search_backward",
+      "keys": [
+        "?"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ]
+    },
+    {
+      "id": "search_next",
+      "keys": [
+        "n"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "search_prev",
+      "keys": [
+        "N"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ],
+      "acceptsCount": true
+    },
+    {
+      "id": "jump_mark",
+      "keys": [
+        "`",
+        "<char>"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ]
+    },
+    {
+      "id": "goto_mark_line",
+      "keys": [
+        "'",
+        "<char>"
+      ],
+      "modes": [
+        "visual",
+        "visualLine"
+      ]
+    },
+    {
+      "id": "open_command_line",
+      "keys": [
+        ":"
       ],
       "modes": [
         "normal",
         "visual",
         "visualLine"
-      ],
-      "args": [
-        {
-          "name": "char",
-          "type": "char"
-        }
-      ]
-    },
-    {
-      "id": "jump_list",
-      "keys": [
-        "<C-O>",
-        "<C-O>"
-      ],
-      "modes": [
-        "normal"
-      ]
-    },
-    {
-      "id": "change_list",
-      "keys": [
-        "<C-I>",
-        "<C-I>"
-      ],
-      "modes": [
-        "normal"
       ]
     }
   ]

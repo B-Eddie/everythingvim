@@ -1,3729 +1,605 @@
+// Connects VimCore to real page fields. A "surface" presents a <textarea>, <input>, or contenteditable
+// element as one plain string plus a caret, and applies edits through the browser's own editing
+// commands, so sites and frameworks see ordinary user input and native undo keeps working.
 (() => {
-  const IS_BROWSER = typeof browser !== "undefined";
-  const API = IS_BROWSER ? browser : chrome;
-
-  function repeat(n, fn) {
-    for (let i = 0; i < (n || 1); i++) fn(i);
-  }
-
-  function lineStartAt(text, offset) {
-    // lastIndexOf clamps -1 to zero, incorrectly matching a leading newline.
-    return offset <= 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
-  }
-
   function getEditor() {
     try {
-      // Firefox content scripts use a sandbox global distinct from the Xray
-      // Window wrapper. Read the getter from the same global the router uses.
+      // Firefox content scripts use a sandbox global distinct from the Xray Window wrapper. Read the
+      // getter from the same global the router uses.
       return globalThis.__VIM_CURRENT_EDITOR__ ? globalThis.__VIM_CURRENT_EDITOR__() : null;
     } catch (_) {
       return null;
     }
   }
 
-  function isTextareaOrInput(el) {
-    if (!el) return false;
-    return el.tagName === "TEXTAREA" || el.tagName === "INPUT";
-  }
-
-  function isContentEditable(el) {
-    if (!el) return false;
-    return el.isContentEditable === true;
-  }
+  const isTextField = (el) => !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT");
 
   function isNotionEditor(el) {
-    return !!(el?.matches?.(".whenContentEditable") &&
-      el.closest(".notion-selectable-container"));
+    return !!(el?.matches?.(".whenContentEditable") && el.closest(".notion-selectable-container"));
   }
 
-  // Collapse the DOCUMENT selection to its end — but only when that cannot
-  // steal a textarea/input caret. Pages like Google keep a live document
-  // range (autocomplete overlay); a bare collapseToEnd() there yanked a 6:6
-  // textarea caret to 0:0 on Esc. Textareas/inputs own their selection via
-  // selectionStart and must never be touched here.
-  function collapseDocSelectionToEnd() {
-    try {
-      const el = getEditor();
-      if (el && !isContentEditable(el)) return;
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return;
-      if (el && sel.anchorNode && !el.contains(sel.anchorNode)) return;
-      if (sel.isCollapsed) return;
-      sel.collapseToEnd();
-    } catch (_) {}
-  }
+  // ---- framework-safe value writes ----
+  // Assigning `el.value` directly bypasses the setter that React wraps, so controlled inputs revert
+  // the edit. The native setter plus a real InputEvent keeps frameworks in sync. This is only the
+  // fallback for when the browser refuses execCommand(), and the way the overlay writes back.
 
-  function dispatchInputEvent(el) {
-    try {
-      el.dispatchEvent(new Event("input", { bubbles: true, cancelable: false }));
-    } catch (_) {}
-  }
-
-  // Framework-safe <textarea>/<input> writes. Direct `el.value = x` bypasses
-  // the property setter that React/Vue/Svelte wrap, so controlled inputs
-  // revert our edits (or lose undo). Using the *native* setter plus a real
-  // InputEvent with inputType/data keeps every framework in sync.
   function nativeValueSetter(el) {
     try {
       const proto = el.tagName === "TEXTAREA"
-        ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
-        : window.HTMLInputElement && window.HTMLInputElement.prototype;
-      const desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
-      if (desc && typeof desc.set === "function") return desc.set;
-    } catch (_) {}
-    return null;
-  }
-
-  function fireBeforeInput(el, inputType, data) {
-    // Notion interprets beforeinput as an editor transaction. A synthetic
-    // event has no native target ranges and can replay stale composition
-    // data. Let execCommand produce the browser's native input event instead.
-    if (isNotionEditor(el)) return true;
-    try {
-      const ev = new InputEvent("beforeinput", {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        inputType: inputType || "insertText",
-        data: data == null ? null : String(data),
-      });
-      return el.dispatchEvent(ev);
-    } catch (_) {}
-    return true;
-  }
-
-  function fireInput(el, inputType, data) {
-    const type = inputType || "insertText";
-    const payload = data == null ? null : String(data);
-    try {
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          cancelable: false,
-          composed: true,
-          inputType: type,
-          data: payload,
-        }),
-      );
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+      return Object.getOwnPropertyDescriptor(proto, "value")?.set || null;
     } catch (_) {
-      dispatchInputEvent(el);
+      return null;
     }
   }
 
+  function inputEvent(type, inputType, data, cancelable) {
+    return new InputEvent(type, {
+      bubbles: true,
+      cancelable,
+      composed: true,
+      inputType,
+      data: data == null ? null : String(data),
+    });
+  }
+  function fireBeforeInput(el, inputType, data) {
+    // Notion treats beforeinput as an editor transaction, and a synthetic one has no target ranges.
+    if (isNotionEditor(el)) return true;
+    return el.dispatchEvent(inputEvent("beforeinput", inputType || "insertText", data, true));
+  }
   function fireInputEvents(el, inputType, data) {
-    fireInput(el, inputType, data);
+    el.dispatchEvent(inputEvent("input", inputType || "insertText", data, false));
     return true;
   }
 
-  function commitInputValue(el, newValue, caret, inputType, data) {
-    // beforeinput first: a canceled edit must not mutate the value.
+  function commitInputValue(el, value, caret, inputType, data) {
     if (!fireBeforeInput(el, inputType, data)) return false;
     const setter = nativeValueSetter(el);
+    if (setter) setter.call(el, value);
+    else el.value = value;
     try {
-      if (setter) setter.call(el, newValue);
-      else el.value = newValue;
-    } catch (_) {
-      try {
-        el.value = newValue;
-      } catch (_) {}
-    }
-    try {
-      const pos = Math.max(0, Math.min(caret, (el.value || "").length));
+      const pos = Math.max(0, Math.min(caret, el.value.length));
       el.setSelectionRange(pos, pos);
     } catch (_) {}
-    fireInput(el, inputType, data);
+    fireInputEvents(el, inputType, data);
     return true;
   }
 
-  // Replace [lo,hi) with `insert`, place caret after inserted text, and
-  // notify frameworks. Returns the new caret offset.
+  // Replace [start, end) and return the new caret offset.
   function spliceInput(el, start, end, insert, inputType) {
-    const text = el.value || "";
-    const lo = Math.max(0, Math.min(start, end));
-    const hi = Math.min(text.length, Math.max(start, end));
+    const text = el.value;
     const data = insert || "";
     const type = inputType || (data ? "insertText" : "deleteContentBackward");
-    const ok = commitInputValue(
-      el,
-      text.substring(0, lo) + data + text.substring(hi),
-      lo + data.length,
-      type,
-      data || null,
-    );
-    if (!ok) {
-      try {
-        el.setSelectionRange(lo, lo);
-      } catch (_) {}
-      return lo;
+    const value = text.slice(0, start) + data + text.slice(end);
+    const done = commitInputValue(el, value, start + data.length, type, data || null);
+    return done ? start + data.length : start;
+  }
+
+  function editSelection(str) {
+    try {
+      return str
+        ? document.execCommand("insertText", false, str)
+        : document.execCommand("delete", false, null);
+    } catch (_) {
+      return false;
     }
-    return lo + data.length;
   }
 
-  // ---- contenteditable text model --------------------------------------
-  // Treats block boundaries (<p>/<div>/<li>/…​) and <br> as "\n" so every
-  // motion can reuse the exact textarea index math on one canonical string.
-  // Only ONE DOM read per motion and ONE selection write — no per-character
-  // Selection.modify() loops (which fight rich editors and force layout).
-  const CE_BLOCK_TAGS = new Set([
-    "P",
-    "DIV",
-    "LI",
-    "UL",
-    "OL",
-    "BLOCKQUOTE",
-    "PRE",
-    "H1",
-    "H2",
-    "H3",
-    "H4",
-    "H5",
-    "H6",
-    "SECTION",
-    "ARTICLE",
-    "HEADER",
-    "FOOTER",
-    "NAV",
-    "ASIDE",
-    "MAIN",
-    "FIGURE",
-    "FIGCAPTION",
-    "TABLE",
-    "THEAD",
-    "TBODY",
-    "TR",
-    "HR",
-    "ADDRESS",
-    "DL",
-    "DT",
-    "DD",
-  ]);
-
-  function ceIsBlock(node) {
-    return !!node && node.nodeType === 1 && CE_BLOCK_TAGS.has(node.tagName);
+  function lineHeight(el) {
+    const cs = getComputedStyle(el);
+    return parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) || 14) * 1.2;
   }
 
-  // { text, segs, starts, ends, total }
-  // segs: {t:"text",node,start,len} | {t:"br",node,parent,idx,start} |
-  //       {t:"blockEnd",node,start}  ("\n" each, occupying [start,start+1))
-  function ceCollectModel(root) {
-    const segs = [];
-    const starts = new Map();
-    const ends = new Map();
-    let text = "";
-    let endRoot = null;
-    const rec = (node, isRoot) => {
-      if (!node) return 0;
-      if (node.nodeType === 3) {
-        const len = (node.nodeValue || "").length;
-        if (len > 0) {
-          starts.set(node, text.length);
-          segs.push({ t: "text", node, start: text.length, len });
-          text += node.nodeValue;
+  // One step along the lines as displayed, for gj and gk.
+  function moveDisplayLines(sel, dir, n) {
+    for (let i = 0; i < n; i++) sel.modify("move", dir > 0 ? "forward" : "backward", "line");
+  }
+
+  // ---- <textarea> and <input> ----
+
+  class InputSurface {
+    constructor(el) {
+      this.el = el;
+      this.singleLine = el.tagName === "INPUT";
+    }
+    read() {
+      const { el } = this;
+      const start = el.selectionStart ?? 0, end = el.selectionEnd ?? start;
+      return {
+        text: el.value,
+        pos: el.selectionDirection === "backward" ? start : end,
+        start,
+        end,
+      };
+    }
+    select(a, b, back) {
+      this.el.setSelectionRange(a, b, back ? "backward" : "forward");
+    }
+    splice(a, b, str) {
+      const { el } = this;
+      const before = el.value;
+      this.select(a, b);
+      // execCommand() needs focus. It also respects maxlength and keeps the browser's own undo.
+      const focused = el.getRootNode().activeElement === el;
+      if (!(focused && editSelection(str)) && el.value === before) {
+        if (el.maxLength >= 0) {
+          str = str.slice(0, Math.max(0, el.maxLength - before.length + (b - a)));
         }
-        ends.set(node, text.length);
-        return len;
+        spliceInput(el, a, b, str);
       }
-      if (node.nodeType !== 1) return 0;
-      starts.set(node, text.length);
-      if (node.getAttribute("contenteditable") === "false") {
-        ends.set(node, text.length);
-        return 0;
-      }
-      if (node.tagName === "BR") {
-        const parent = node.parentNode;
-        let idx = 0;
-        try {
-          idx = Array.prototype.indexOf.call(parent.childNodes, node);
-        } catch (_) {}
-        segs.push({ t: "br", node, parent, idx, start: text.length });
-        text += "\n";
-        ends.set(node, text.length);
-        return 1;
-      }
-      let len = 0;
-      try {
-        for (const child of node.childNodes) len += rec(child, false);
-      } catch (_) {}
-      if (!isRoot && ceIsBlock(node)) {
-        segs.push({ t: "blockEnd", node, start: text.length });
-        text += "\n";
-        len += 1;
-      }
-      ends.set(node, text.length);
-      return len;
+      return el.value;
+    }
+    displayMove(pos, dir, n) {
+      if (this.singleLine) return pos;
+      this.select(pos, pos);
+      moveDisplayLines(window.getSelection(), dir, n);
+      const now = this.el.selectionEnd;
+      return now;
+    }
+    visibleLines(last) {
+      if (this.singleLine) return { first: 0, last: 0 };
+      const { el } = this;
+      const lh = lineHeight(el);
+      const first = Math.round(el.scrollTop / lh);
+      return { first, last: Math.min(last, first + Math.max(1, Math.floor(el.clientHeight / lh)) - 1) };
+    }
+    scrollLines(n) {
+      this.el.scrollTop += n * lineHeight(this.el);
+    }
+    scrollTo(where, line) {
+      const { el } = this;
+      const lh = lineHeight(el);
+      const space = { top: 0, center: 0.5, bottom: 1 }[where] * (el.clientHeight - lh);
+      el.scrollTop = line * lh - space;
+    }
+  }
+
+  // ---- contenteditable ----
+
+  const BLOCK = /^(block|flow-root|list-item|flex|grid|table)/;
+  const ATOMS = new Set(["IMG", "VIDEO", "AUDIO", "CANVAS", "IFRAME", "OBJECT", "SVG", "svg", "INPUT",
+    "BUTTON", "SELECT", "TEXTAREA", "HR"]);
+  const ATOM_CHAR = "\ufffc";
+  const indexIn = (node) => Array.prototype.indexOf.call(node.parentNode.childNodes, node);
+
+  // Builds { text, lines, stops } for `root`, following how the browser lays the text out: collapsed
+  // whitespace, blocks and <br> as line breaks, and the invisible <br> that props up an empty line.
+  // Each stop maps a run of text (or an uneditable atom, or an empty line) back to the DOM.
+  function buildModel(root) {
+    const lines = [], stops = [];
+    let text = "", line = null;
+
+    const openLine = () => {
+      if (line) return line;
+      if (lines.length) text += "\n";
+      line = { start: text.length, stops: [] };
+      lines.push(line);
+      return line;
     };
-    try {
-      // Notion's editing host wraps the page title, blocks, drag handles and
-      // other non-text controls. Only its explicit text leaves are the
-      // document; layout DIV boundaries must not become phantom lines.
-      if (isNotionEditor(root)) {
-        starts.set(root, 0);
-        const leaves = [...root.querySelectorAll(
-          '.content-editable-leaf-rtl[contenteditable="true"]',
-        )].filter((leaf) => leaf.isContentEditable && leaf.getClientRects().length > 0);
-        endRoot = leaves[leaves.length - 1] || root;
-        leaves.forEach((leaf, i) => {
-          // A solitary BR is the caret placeholder for an empty block.
-          if (!leaf.textContent && leaf.childNodes.length <= 1) {
-            starts.set(leaf, text.length);
-            ends.set(leaf, text.length);
-          } else rec(leaf, true);
-          if (i < leaves.length - 1) {
-            segs.push({ t: "blockEnd", node: leaf, start: text.length });
-            text += "\n";
-          }
+    const closeLine = () => {
+      const last = line?.stops[line.stops.length - 1];
+      // Trailing collapsible whitespace isn't rendered.
+      if (last?.map && text.endsWith(" ") && last.node.nodeValue[last.map[last.len - 1]] !== "\u00a0") {
+        text = text.slice(0, -1);
+        last.len--;
+        last.map.splice(last.len, 1);
+      }
+      line = null;
+    };
+    const add = (stop, str) => {
+      openLine();
+      stop.start = text.length;
+      stop.len = str.length;
+      text += str;
+      line.stops.push(stop);
+      stops.push(stop);
+    };
+    const emptyLine = (node, offset) => {
+      openLine();
+      const stop = { node, offset, start: text.length, len: 0, empty: true };
+      line.stops.push(stop);
+      stops.push(stop);
+    };
+
+    const addText = (node, ws) => {
+      const s = node.nodeValue;
+      if (ws === "normal" || ws === "nowrap" || ws === "collapse") {
+        const map = [];
+        let out = "";
+        for (let i = 0; i < s.length; i++) {
+          if (/[ \t\n\r\f]/.test(s[i])) {
+            const prev = out ? out[out.length - 1] : line && line.stops.length ? text[text.length - 1] : " ";
+            // A space after a real no-break space still renders.
+            if (prev === " " && s[i - 1] !== "\u00a0") continue;
+            out += " ";
+          } else out += s[i] === "\u00a0" ? " " : s[i];
+          map.push(i);
+        }
+        if (!out) return;
+        map.push(map[map.length - 1] + 1);
+        add({ node, map }, out);
+        return;
+      }
+      let i = 0;
+      for (const [n, part] of s.split("\n").entries()) {
+        if (n > 0) {
+          if (!line) emptyLine(node, i - 1);
+          line = null;
+        }
+        if (part) add({ node, base: i }, part.replace(/\u00a0/g, " "));
+        i += part.length + 1;
+      }
+    };
+
+    const visit = (node, ws) => {
+      if (node.nodeType === 3) {
+        if (node.nodeValue) addText(node, ws);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const cs = getComputedStyle(node);
+      if (cs.display === "none") return;
+      if (node.tagName === "BR") {
+        if (!line) emptyLine(node.parentNode, indexIn(node));
+        closeLine();
+        return;
+      }
+      const block = BLOCK.test(cs.display);
+      if (ATOMS.has(node.tagName) || node.getAttribute("contenteditable") === "false") {
+        // Skip zero-size decorations such as widget cursors.
+        const box = node.getBoundingClientRect();
+        if (!box.width || !box.height) return;
+        if (block) closeLine();
+        add({ node, atom: true }, ATOM_CHAR);
+        if (block) closeLine();
+        return;
+      }
+      if (block) closeLine();
+      const before = lines.length;
+      for (const child of node.childNodes) visit(child, cs.whiteSpace);
+      if (!block) return;
+      if (lines.length === before && !line && node.offsetHeight > 0 && !node.firstElementChild) {
+        emptyLine(node, 0);
+      }
+      closeLine();
+    };
+
+    if (isNotionEditor(root)) {
+      // Notion's editing host wraps the title, blocks, drag handles, and other controls. Only its
+      // text leaves are the document.
+      for (const leaf of root.querySelectorAll('.content-editable-leaf-rtl[contenteditable="true"]')) {
+        if (!leaf.isContentEditable || !leaf.getClientRects().length) continue;
+        const before = lines.length;
+        for (const child of leaf.childNodes) visit(child, getComputedStyle(leaf).whiteSpace);
+        if (lines.length === before) emptyLine(leaf, 0);
+        closeLine();
+      }
+    } else {
+      const ws = getComputedStyle(root).whiteSpace;
+      for (const child of root.childNodes) visit(child, ws);
+      closeLine();
+    }
+    if (!lines.length) emptyLine(root, 0);
+    return { text, lines, stops };
+  }
+
+  const stopStart = (s) =>
+    s.atom
+      ? { node: s.node.parentNode, offset: indexIn(s.node) }
+      : { node: s.node, offset: s.empty ? s.offset : s.map ? s.map[0] ?? 0 : s.base };
+  const stopEnd = (s) =>
+    s.atom
+      ? { node: s.node.parentNode, offset: indexIn(s.node) + 1 }
+      : { node: s.node, offset: s.empty ? s.offset : s.map ? s.map[s.len] ?? 0 : s.base + s.len };
+
+  class RichSurface {
+    constructor(el) {
+      this.el = el;
+      this.singleLine = false;
+    }
+
+    // Rebuilt only when the DOM has changed since the last look.
+    model() {
+      const { el } = this;
+      let c = RichSurface.cache.get(el);
+      if (!c) {
+        c = { model: null };
+        c.observer = new MutationObserver(() => c.model = null);
+        c.observer.observe(el, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ["class", "style", "contenteditable", "hidden"],
         });
-        ends.set(root, text.length);
-      } else rec(root, true);
-    } catch (_) {}
-    return { text, segs, starts, ends, total: text.length, endRoot };
-  }
-
-  // Caret (container,offset) -> model index. Falls back to -1 when the
-  // selection lives outside the model (e.g. shadow-DOM editors).
-  function ceOffsetOfPoint(model, container, offset) {
-    if (!container) return -1;
-    try {
-      if (container.nodeType === 3) {
-        for (const s of model.segs) {
-          if (s.t === "text" && s.node === container) {
-            return s.start + Math.max(0, Math.min(offset, s.len));
-          }
-        }
-        return -1;
+        RichSurface.cache.set(el, c);
       }
-      if (container.nodeType === 1) {
-        let base = model.starts.get(container);
-        if (base == null) return -1;
-        let idx = base;
-        const kids = container.childNodes;
-        const n = Math.max(0, Math.min(offset, kids ? kids.length : 0));
-        for (let i = 0; i < n; i++) {
-          // Use the actual projected model, which excludes noneditable controls.
-          const end = model.ends.get(kids[i]);
-          if (end != null) idx = Math.max(idx, end);
-        }
-        return idx;
-      }
-    } catch (_) {}
-    return -1;
-  }
-
-  function ceCaretOffset(el, model) {
-    try {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return -1;
-      // A selection's ordered range start is not its moving caret. Using
-      // that start made inclusive motions (cw/de/ve) shrink back to one char.
-      const idx = ceOffsetOfPoint(model || ceCollectModel(el), sel.focusNode, sel.focusOffset);
-      return idx;
-    } catch (_) {}
-    return -1;
-  }
-
-  function ceAnchorOffset(el, model) {
-    try {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return -1;
-      return ceOffsetOfPoint(model || ceCollectModel(el), sel.anchorNode, sel.anchorOffset);
-    } catch (_) {}
-    return -1;
-  }
-
-  // Model index -> (node, offset). Block-end "\n" maps to end-of-block so
-  // the caret stays visible; the following index resolves into next content.
-  function ceIndexToPoint(model, root, index) {
-    const i = Math.max(0, Math.min(index, model.total));
-    // End of text (or empty editor): collapse after all content.
-    if (i >= model.total) {
-      try {
-        if (model.endRoot) {
-          return { node: model.endRoot, offset: model.endRoot.childNodes.length };
-        }
-        const last = model.segs[model.segs.length - 1];
-        if (last?.t === "text") return { node: last.node, offset: last.len };
-        if (last?.t === "br") return { node: last.parent, offset: last.idx + 1 };
-        if (last?.t === "blockEnd") {
-          return { node: last.node, offset: last.node.childNodes.length };
-        }
-        if (root) return { node: root, offset: root.childNodes ? root.childNodes.length : 0 };
-      } catch (_) {}
-      return null;
+      if (c.observer.takeRecords().length) c.model = null;
+      return c.model ||= buildModel(el);
     }
-    for (const s of model.segs) {
-      if (i < s.start || i >= s.start + (s.t === "text" ? s.len : 1)) continue;
-      if (s.t === "text") return { node: s.node, offset: i - s.start };
-      if (s.t === "br") {
+
+    selection() {
+      const root = this.el.getRootNode();
+      return (root !== document && root.getSelection?.()) || window.getSelection();
+    }
+
+    offsetOf(node, offset) {
+      const { stops } = this.model();
+      const { el } = this;
+      if (!node || !(el === node || el.contains(node))) return null;
+      const point = document.createRange();
+      point.setStart(node, offset);
+      point.collapse(true);
+      // The last stop that begins at or before the point.
+      let lo = 0, hi = stops.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const s = stopStart(stops[mid]);
+        if (point.comparePoint(s.node, s.offset) <= 0) lo = mid + 1;
+        else hi = mid;
+      }
+      const s = stops[lo - 1], next = stops[lo];
+      if (!s) return 0;
+      if (s.node === node && node.nodeType === 3) {
+        if (!s.map) return s.start + Math.min(offset - s.base, s.len);
+        let i = 0;
+        while (i < s.len && s.map[i] < offset) i++;
+        return s.start + i;
+      }
+      const at = stopStart(s);
+      if (at.node === node && at.offset === offset) return s.start;
+      // Between two stops: a point just inside the next one's block belongs to it.
+      if (next && node.nodeType === 1 && node !== el && node.contains(next.node) && !node.contains(s.node)) {
+        return next.start;
+      }
+      if (next && node.childNodes[offset]?.contains?.(next.node)) return next.start;
+      return s.start + s.len;
+    }
+
+    // `end` prefers the end of the run before a boundary over the start of the one after it.
+    pointAt(i, end) {
+      const { lines } = this.model();
+      let lo = 0, hi = lines.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (lines[mid].start <= i) lo = mid + 1;
+        else hi = mid;
+      }
+      const { stops } = lines[Math.max(0, lo - 1)];
+      const s = stops.find((x) => end ? i <= x.start + x.len : i < x.start + x.len) ||
+        stops[stops.length - 1];
+      const k = Math.max(0, Math.min(i - s.start, s.len));
+      if (s.empty) return { node: s.node, offset: s.offset };
+      if (s.atom) return k ? stopEnd(s) : stopStart(s);
+      if (!s.map) return { node: s.node, offset: s.base + k };
+      return { node: s.node, offset: k && end ? s.map[k - 1] + 1 : s.map[k] };
+    }
+
+    read() {
+      const { text } = this.model();
+      const sel = this.selection();
+      const f = sel?.rangeCount ? this.offsetOf(sel.focusNode, sel.focusOffset) : null;
+      const a = sel?.rangeCount ? this.offsetOf(sel.anchorNode, sel.anchorOffset) : null;
+      const pos = f ?? 0, anchor = a ?? pos;
+      return { text, pos, start: Math.min(pos, anchor), end: Math.max(pos, anchor) };
+    }
+    select(a, b, back) {
+      const s = this.pointAt(a), e = a === b ? s : this.pointAt(b, true);
+      const [x, y] = back ? [e, s] : [s, e];
+      this.selection().setBaseAndExtent(x.node, x.offset, y.node, y.offset);
+    }
+    splice(a, b, str) {
+      const { el } = this;
+      const { text } = this.model();
+      // Removing whole lines: take the line break before them, so the next line keeps its formatting.
+      if (!str && a > 0 && b > a && text[a - 1] === "\n" && text[b - 1] === "\n") {
+        a--;
+        b--;
+      }
+      const active = el.getRootNode().activeElement;
+      if (active !== el && !el.contains(active)) el.focus({ preventScroll: true });
+      this.select(a, b);
+      if (!editSelection(str) && this.model().text === text && !isNotionEditor(el)) {
+        const type = str ? "insertText" : "deleteContentBackward";
+        if (fireBeforeInput(el, type, str || null)) {
+          const range = this.selection().getRangeAt(0);
+          range.deleteContents();
+          if (str) range.insertNode(document.createTextNode(str));
+          fireInputEvents(el, type, str || null);
+        }
+      }
+      return this.model().text;
+    }
+    // Native undo keeps links and formatting that a plain-text rewrite would lose.
+    restore(_from, to, redo) {
+      for (let i = 0; i < 20; i++) {
+        const before = this.model().text;
         try {
-          if (i === s.start) return { node: s.parent, offset: Math.max(0, s.idx) };
-          return { node: s.parent, offset: Math.max(0, s.idx + 1) };
+          if (!document.execCommand(redo ? "redo" : "undo")) return false;
         } catch (_) {
-          return null;
+          return false;
         }
+        const now = this.model().text;
+        if (now === to) return true;
+        if (now === before && i > 2) return false;
       }
-      // blockEnd
-      try {
-        const n = s.node.childNodes ? s.node.childNodes.length : 0;
-        return { node: s.node, offset: n };
-      } catch (_) {
-        return null;
-      }
+      return false;
     }
-    // Past the end (or empty editor): collapse to end of root.
-    try {
-      if (root) {
-        // Prefer last text position so empty blocks still accept a caret.
-        for (let k = model.segs.length - 1; k >= 0; k--) {
-          const s = model.segs[k];
-          if (s.t === "text") return { node: s.node, offset: s.len };
-        }
-        return { node: root, offset: root.childNodes ? root.childNodes.length : 0 };
-      }
-    } catch (_) {}
-    return null;
-  }
 
-  function ceSetCaret(el, model, index) {
-    try {
-      const pt = ceIndexToPoint(model, el, index);
-      if (!pt || !pt.node) return false;
-      const sel = window.getSelection();
-      if (!sel) return false;
+    displayMove(pos, dir, n) {
+      this.select(pos, pos);
+      moveDisplayLines(this.selection(), dir, n);
+      return this.read().pos;
+    }
+    lineTop(i) {
+      const { lines } = this.model();
+      const p = this.pointAt(lines[i].start);
       const r = document.createRange();
-      r.setStart(pt.node, pt.offset);
-      r.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(r);
-      return true;
-    } catch (_) {}
-    return false;
-  }
-
-  function ceSelectRange(el, model, a, b) {
-    try {
-      const p1 = ceIndexToPoint(model, el, Math.max(0, Math.min(a, model.total)));
-      const p2 = ceIndexToPoint(model, el, Math.max(0, Math.min(b, model.total)));
-      if (!p1 || !p2 || !p1.node || !p2.node) return false;
-      const sel = window.getSelection();
-      if (!sel) return false;
-      sel.setBaseAndExtent(p1.node, p1.offset, p2.node, p2.offset);
-      return true;
-    } catch (_) {}
-    return false;
-  }
-
-  // Raw (non-collapsed-whitespace) text of the current CE selection.
-  function ceSelectionText() {
-    try {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return "";
-      return sel.getRangeAt(0).cloneRange().toString();
-    } catch (_) {}
-    return "";
-  }
-
-  // Delete selected CE content through the browser editing pipeline
-  // (fires beforeinput/input with real inputTypes so ProseMirror/TipTap/
-  // Lexical stay in sync). Falls back to DOM removal + InputEvent.
-  function ceDeleteSelection(inputType) {
-    const type = inputType || "deleteContentBackward";
-    try {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return false;
-      if (sel.getRangeAt(0).collapsed) return true;
-      const editor = getEditor();
-      if (!editor || !fireBeforeInput(editor, type, null)) return false;
-      let done = false;
-      try {
-        done = document.execCommand("delete", false, null);
-      } catch (_) {
-        done = false;
-      }
-      if (!done) {
-        // A framework-owned document must never fall back to raw DOM edits.
-        if (isNotionEditor(editor)) return false;
-        try {
-          sel.getRangeAt(0).deleteContents();
-          const el = getEditor();
-          if (el) fireInputEvents(el, type, null);
-          done = true;
-        } catch (_) {
-          done = false;
-        }
-      }
-      return done;
-    } catch (_) {}
-    return false;
-  }
-
-  // One visual-line step for gj/gk in contenteditable. Anchors the current
-  // caret x and probes a line above/below via caretRangeFromPoint.
-  function ceVisualStep(el, dir, withShift) {
-    try {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return false;
-      const r = sel.getRangeAt(0).cloneRange();
-      r.collapse(dir < 0);
-      let rect = null;
-      try {
-        rect = r.getClientRects()[0] || r.getBoundingClientRect();
-      } catch (_) {}
-      if (!rect || (rect.width === 0 && rect.height === 0)) {
-        try {
-          const node = r.startContainer;
-          const tmp = document.createRange();
-          if (node.nodeType === 3) {
-            const off = Math.max(0, dir < 0 ? r.startOffset - 1 : r.startOffset);
-            tmp.setStart(node, Math.min(off, (node.nodeValue || "").length));
-            tmp.collapse(true);
-          } else tmp.selectNodeContents(el);
-          rect = tmp.getBoundingClientRect();
-        } catch (_) {}
-      }
-      if (!rect) return false;
-      const lh = (() => {
-        try {
-          const cs = window.getComputedStyle(
-            r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentNode,
-          );
-          const v = parseFloat(cs.lineHeight);
-          if (Number.isFinite(v) && v > 0) return v;
-          const fs = parseFloat(cs.fontSize);
-          if (Number.isFinite(fs) && fs > 0) return fs * 1.4;
-        } catch (_) {}
-        return 20;
-      })();
-      const x = rect.left + Math.min(rect.width, 2);
-      const y = (dir < 0 ? rect.top : rect.bottom) + dir * lh * 0.6;
-      let target = null;
-      try {
-        if (document.caretRangeFromPoint) target = document.caretRangeFromPoint(x, y);
-        else if (document.caretPositionFromPoint) {
-          const p = document.caretPositionFromPoint(x, y);
-          if (p) {
-            target = document.createRange();
-            target.setStart(p.offsetNode, p.offset);
-            target.collapse(true);
-          }
-        }
-      } catch (_) {}
-      if (!target) return false;
-      if (withShift) {
-        try {
-          sel.extend(target.startContainer, target.startOffset);
-          return true;
-        } catch (_) {
-          return false;
-        }
-      }
-      sel.removeAllRanges();
-      sel.addRange(target);
-      return true;
-    } catch (_) {}
-    return false;
-  }
-
-  const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  function previousChar(text, pos) {
-    if (pos <= 0) return 0;
-    return graphemeSegmenter.segment(text).containing(pos - 1)?.index ?? 0;
-  }
-  function nextChar(text, pos) {
-    const part = graphemeSegmenter.segment(text).containing(pos);
-    return part ? part.index + part.segment.length : text.length;
-  }
-
-  const Adapter = {
-    left(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const start = el.selectionStart, end = el.selectionEnd;
-        if (shift) el.setSelectionRange(previousChar(el.value, start), end);
-        else {
-          const pos = previousChar(el.value, Math.min(start, end));
-          el.setSelectionRange(pos, pos);
-        }
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, previousChar(model.text, idx));
-        } else ceSetCaret(el, model, previousChar(model.text, idx));
-      }
-    },
-    right(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const start = el.selectionStart, end = el.selectionEnd;
-        if (shift) el.setSelectionRange(start, nextChar(el.value, end));
-        else {
-          const pos = nextChar(el.value, Math.max(start, end));
-          el.setSelectionRange(pos, pos);
-        }
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, nextChar(model.text, idx));
-        } else ceSetCaret(el, model, nextChar(model.text, idx));
-      }
-    },
-    // Logical-line motion (matches textarea j/k). Visual-line stepping for
-    // gj/gk lives in displayUp/displayDown below.
-    up(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart, text = el.value;
-        const lineStart = lineStartAt(text, pos);
-        if (lineStart === 0) return;
-        const prevLineEnd = lineStart - 1;
-        const prevLineStart = lineStartAt(text, prevLineEnd);
-        const col = pos - lineStart;
-        const target = Math.min(prevLineStart + col, prevLineEnd);
-        el.setSelectionRange(shift ? el.selectionStart : target, target);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        const text = model.text;
-        const lineStart = lineStartAt(text, idx);
-        if (lineStart === 0) return;
-        const prevLineEnd = lineStart - 1;
-        const prevLineStart = lineStartAt(text, prevLineEnd);
-        const col = idx - lineStart;
-        const target = Math.min(prevLineStart + col, prevLineEnd);
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, target);
-        } else ceSetCaret(el, model, target);
-      }
-    },
-    down(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart, text = el.value;
-        const lineStart = lineStartAt(text, pos);
-        const lineEnd = text.indexOf("\n", pos);
-        const nextLineStart = lineEnd === -1 ? text.length : lineEnd + 1;
-        if (lineEnd === -1) return;
-        const nextLineEnd = text.indexOf("\n", nextLineStart);
-        const end = nextLineEnd === -1 ? text.length : nextLineEnd;
-        const col = pos - lineStart;
-        const target = Math.min(nextLineStart + col, end);
-        el.setSelectionRange(shift ? el.selectionStart : target, target);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        const text = model.text;
-        const lineStart = lineStartAt(text, idx);
-        const lineEnd = text.indexOf("\n", idx);
-        const nextLineStart = lineEnd === -1 ? text.length : lineEnd + 1;
-        if (lineEnd === -1) return;
-        const nextLineEnd = text.indexOf("\n", nextLineStart);
-        const end = nextLineEnd === -1 ? text.length : nextLineEnd;
-        const col = idx - lineStart;
-        const target = Math.min(nextLineStart + col, end);
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, target);
-        } else ceSetCaret(el, model, target);
-      }
-    },
-    displayUp(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      if (isContentEditable(el)) {
-        if (ceVisualStep(el, -1, !!opts.shift)) return;
-      }
-      this.up(opts);
-    },
-    displayDown(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      if (isContentEditable(el)) {
-        if (ceVisualStep(el, 1, !!opts.shift)) return;
-      }
-      this.down(opts);
-    },
-    home(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const lineStart = lineStartAt(el.value, el.selectionStart);
-        el.setSelectionRange(lineStart, shift ? el.selectionEnd : lineStart);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        const lineStart = model.lineStartAt(text, idx);
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, lineStart);
-        } else ceSetCaret(el, model, lineStart);
-      }
-    },
-    end(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const lineEnd = el.value.indexOf("\n", el.selectionStart);
-        const pos = lineEnd === -1 ? el.value.length : lineEnd;
-        el.setSelectionRange(shift ? el.selectionStart : pos, pos);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        const lineEnd = model.text.indexOf("\n", idx);
-        const pos = lineEnd === -1 ? model.total : lineEnd;
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, pos);
-        } else ceSetCaret(el, model, pos);
-      }
-    },
-    pageUp(opts = {}) {
-      this.up(opts);
-    },
-    pageDown(opts = {}) {
-      this.down(opts);
-    },
-    ctrlLeft(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        let pos = el.selectionStart;
-        const text = el.value;
-        if (pos > 0) pos--;
-        while (pos > 0 && /\s/.test(text[pos])) pos--;
-        while (pos > 0 && !/\s/.test(text[pos - 1])) pos--;
-        el.setSelectionRange(pos, shift ? el.selectionEnd : pos);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        let pos = idx;
-        const text = model.text;
-        if (pos > 0) pos--;
-        while (pos > 0 && /\s/.test(text[pos])) pos--;
-        while (pos > 0 && !/\s/.test(text[pos - 1])) pos--;
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, pos);
-        } else ceSetCaret(el, model, pos);
-      }
-    },
-    ctrlRight(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        let pos = el.selectionStart;
-        const text = el.value;
-        while (pos < text.length && /\s/.test(text[pos])) pos++;
-        while (pos < text.length && !/\s/.test(text[pos])) pos++;
-        el.setSelectionRange(shift ? el.selectionStart : pos, pos);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        const idx = ceCaretOffset(el, model);
-        if (idx < 0) return;
-        let pos = idx;
-        const text = model.text;
-        while (pos < text.length && /\s/.test(text[pos])) pos++;
-        while (pos < text.length && !/\s/.test(text[pos])) pos++;
-        if (shift) {
-          const anchor = ceAnchorOffset(el, model);
-          ceSelectRange(el, model, anchor < 0 ? idx : anchor, pos);
-        } else ceSetCaret(el, model, pos);
-      }
-    },
-    ctrlHome(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) el.setSelectionRange(0, shift ? el.selectionEnd : 0);
-      else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        if (shift) ceSelectRange(el, model, ceAnchorOffset(el, model), 0);
-        else ceSetCaret(el, model, 0);
-      }
-    },
-    ctrlEnd(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      const shift = opts.shift || false;
-      if (isTextareaOrInput(el)) {
-        const len = el.value.length;
-        el.setSelectionRange(shift ? el.selectionStart : len, len);
-      } else if (isContentEditable(el)) {
-        const model = ceCollectModel(el);
-        if (shift) ceSelectRange(el, model, ceAnchorOffset(el, model), model.total);
-        else ceSetCaret(el, model, model.total);
-      }
-    },
-    ctrlUp(opts = {}) {
-      this.up(opts);
-    },
-    ctrlDown(opts = {}) {
-      this.down(opts);
-    },
-    backspace(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      if (isTextareaOrInput(el)) {
-        const start = el.selectionStart, end = el.selectionEnd;
-        if (start === end && start > 0) {
-          spliceInput(el, previousChar(el.value, start), end, "", "deleteContentBackward");
-        } else if (start !== end) {
-          spliceInput(el, start, end, "", "deleteContentBackward");
-        }
-      } else if (isContentEditable(el)) {
-        try {
-          const sel = window.getSelection();
-          if (!sel || sel.rangeCount === 0) return;
-          if (sel.getRangeAt(0).collapsed) {
-            const model = ceCollectModel(el);
-            const idx = ceCaretOffset(el, model);
-            if (idx > 0) ceSelectRange(el, model, previousChar(model.text, idx), idx);
-            else return;
-          }
-          ceDeleteSelection("deleteContentBackward");
-        } catch (_) {}
-      }
-    },
-    delete(opts = {}) {
-      const el = getEditor();
-      if (!el) return;
-      if (isTextareaOrInput(el)) {
-        const start = el.selectionStart, end = el.selectionEnd;
-        if (start === end && start < el.value.length) {
-          spliceInput(el, start, nextChar(el.value, end), "", "deleteContentForward");
-        } else if (start !== end) {
-          spliceInput(el, start, end, "", "deleteContentForward");
-        }
-      } else if (isContentEditable(el)) {
-        try {
-          const sel = window.getSelection();
-          if (!sel || sel.rangeCount === 0) return;
-          if (sel.getRangeAt(0).collapsed) {
-            const model = ceCollectModel(el);
-            const idx = ceCaretOffset(el, model);
-            if (idx < 0 || idx >= model.total) return;
-            if (!ceSelectRange(el, model, idx, nextChar(model.text, idx))) return;
-          }
-          ceDeleteSelection("deleteContentForward");
-        } catch (_) {}
-      }
-    },
-  };
-
-  class TextNavigator {
-    constructor(getEditorFn) {
-      this.getEditor = getEditorFn;
-      this.MAX_SCAN = 2048;
+      r.setStart(p.node, p.offset);
+      const rect = r.getClientRects()[0];
+      return (rect || (p.node.nodeType === 1 ? p.node : p.node.parentNode).getBoundingClientRect()).top;
     }
-
-    isWhitespace(ch) {
-      return !ch || /\s/.test(ch);
-    }
-    isNewline(ch) {
-      return ch === "\n";
-    }
-    isWordChar(ch) {
-      return /[A-Za-z0-9_]/.test(ch || "");
-    }
-
-    classify(ch, kind) {
-      if (this.isWhitespace(ch)) return "ws";
-      if (kind === "WORD") return "nonws";
-      return this.isWordChar(ch) ? "word" : "punct";
-    }
-
-    peekRightCharN(n) {
-      const el = this.getEditor();
-      if (!el) return null;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart;
-        return (pos + n - 1 < el.value.length) ? el.value[pos + n - 1] || null : null;
-      } else if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return null;
-        return (tp.pos + n - 1 < tp.text.length) ? tp.text[tp.pos + n - 1] || null : null;
-      }
-      return null;
-    }
-
-    peekLeftCharN(n) {
-      const el = this.getEditor();
-      if (!el) return null;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart;
-        return (pos - n >= 0) ? el.value[pos - n] || null : null;
-      } else if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return null;
-        return (tp.pos - n >= 0) ? tp.text[tp.pos - n] || null : null;
-      }
-      return null;
-    }
-
-    moveRightBy(n, withShift) {
-      if (n <= 0) return;
-      const el = this.getEditor();
-      if (!el) return;
-      if (isTextareaOrInput(el)) {
-        const start = el.selectionStart, end = el.selectionEnd;
-        if (withShift) el.setSelectionRange(start, Math.min(el.value.length, end + n));
-        else {
-          const pos = Math.min(el.value.length, Math.max(start, end) + n);
-          el.setSelectionRange(pos, pos);
+    visibleLines(last) {
+      const box = this.el.getBoundingClientRect();
+      const top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
+      const firstBelow = (y) => {
+        let lo = 0, hi = last + 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (this.lineTop(mid) < y) lo = mid + 1;
+          else hi = mid;
         }
-      } else if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return;
-        const { text, pos } = tp;
-        if (withShift) this.selectModelRange(tp, tp.pos, Math.min(text.length, pos + n), true);
-        else this.setCaretIndex(Math.min(text.length, pos + n), false);
-      }
-    }
-
-    moveLeftBy(n, withShift) {
-      if (n <= 0) return;
-      const el = this.getEditor();
-      if (!el) return;
-      if (isTextareaOrInput(el)) {
-        const start = el.selectionStart, end = el.selectionEnd;
-        if (withShift) el.setSelectionRange(Math.max(0, start - n), end);
-        else {
-          const pos = Math.max(0, Math.min(start, end) - n);
-          el.setSelectionRange(pos, pos);
-        }
-      } else if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return;
-        if (withShift) this.selectModelRange(tp, tp.pos, Math.max(0, tp.pos - n), true);
-        else this.setCaretIndex(Math.max(0, tp.pos - n), false);
-      }
-    }
-
-    caretIndex() {
-      const el = this.getEditor();
-      if (!el) return { index: -1, min: 0, max: 0 };
-      if (isTextareaOrInput(el)) return { index: el.selectionStart, min: 0, max: el.value.length };
-      if (isContentEditable(el)) {
-        try {
-          const model = ceCollectModel(el);
-          const idx = ceCaretOffset(el, model);
-          if (idx < 0) return { index: -1, min: 0, max: model.total };
-          return { index: idx, min: 0, max: model.total };
-        } catch (_) {
-          return { index: -1, min: 0, max: 0 };
-        }
-      }
-      return { index: -1, min: 0, max: 0 };
-    }
-
-    setCaretIndex(absIndex, withShift) {
-      const el = this.getEditor();
-      if (!el) return false;
-      if (isTextareaOrInput(el)) {
-        const target = Math.max(0, Math.min(absIndex, el.value.length));
-        el.setSelectionRange(withShift ? el.selectionStart : target, target);
-        return true;
-      }
-      if (isContentEditable(el)) {
-        try {
-          const model = ceCollectModel(el);
-          const target = Math.max(0, Math.min(absIndex, model.total));
-          if (withShift) {
-            const anchor = ceAnchorOffset(el, model);
-            const idx = ceCaretOffset(el, model);
-            return ceSelectRange(el, model, anchor < 0 ? (idx < 0 ? target : idx) : anchor, target);
-          }
-          return ceSetCaret(el, model, target);
-        } catch (_) {
-          return false;
-        }
-      }
-      return false;
-    }
-
-    // Canonical (text, caret) for the focused editor. Contenteditable DOM
-    // is projected through the block-aware model so every consumer below
-    // runs identical index math on both editor kinds.
-    textAndPos() {
-      const el = this.getEditor();
-      if (!el) return null;
-      if (isTextareaOrInput(el)) return { el, text: el.value || "", pos: el.selectionStart };
-      if (isContentEditable(el)) {
-        try {
-          const model = ceCollectModel(el);
-          const idx = ceCaretOffset(el, model);
-          if (idx < 0) return null;
-          return { el, model, text: model.text, pos: idx };
-        } catch (_) {
-          return null;
-        }
-      }
-      return null;
-    }
-
-    // Place a (possibly ranged) selection from model indices.
-    selectModelRange(tp, a, b, withShift) {
-      const el = tp.el;
-      if (isTextareaOrInput(el)) {
-        if (withShift) {
-          el.setSelectionRange(Math.min(a, el.selectionStart), Math.max(b, el.selectionEnd));
-        } else el.setSelectionRange(a, b);
-        return true;
-      }
-      if (isContentEditable(el) && tp.model) {
-        if (withShift) {
-          const anchor = ceAnchorOffset(el, tp.model);
-          const cur = ceCaretOffset(el, tp.model);
-          return ceSelectRange(el, tp.model, anchor < 0 ? (cur < 0 ? a : cur) : anchor, b);
-        }
-        if (a === b) return ceSetCaret(el, tp.model, a);
-        return ceSelectRange(el, tp.model, a, b);
-      }
-      return false;
-    }
-
-    prevLineBoundaryDelta() {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart, text = el.value;
-        let n = 0;
-        while (pos - n > 0 && text[pos - n - 1] !== "\n") {
-          n++;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const { text, pos } = tp;
-        let n = 0;
-        while (pos - n > 0 && text[pos - n - 1] !== "\n") {
-          n++;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      return 0;
-    }
-
-    whitespaceForwardDelta() {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        let n = 0, i = el.selectionStart;
-        while (i < el.value.length && this.classify(el.value[i], "word") === "ws") {
-          n++;
-          i++;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const { text, pos } = tp;
-        let n = 0, i = pos;
-        while (i < text.length && this.classify(text[i], "word") === "ws") {
-          n++;
-          i++;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      return 0;
-    }
-
-    firstNonBlankForwardDelta() {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        let n = 0, i = el.selectionStart;
-        while (i < el.value.length && this.isWhitespace(el.value[i])) {
-          if (this.isNewline(el.value[i])) return 0;
-          n++;
-          i++;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const { text, pos } = tp;
-        let n = 0, i = pos;
-        while (i < text.length && this.isWhitespace(text[i])) {
-          if (this.isNewline(text[i])) return 0;
-          n++;
-          i++;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      return 0;
-    }
-
-    nextStartDelta(kind) {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionEnd, text = el.value;
-        if (pos >= text.length) return 0;
-        let i = pos, n = 0;
-        const firstT = this.classify(text[i], kind);
-        if (firstT !== "ws") {
-          while (i < text.length && this.classify(text[i], kind) === firstT) {
-            n++;
-            i++;
-            if (n > this.MAX_SCAN) break;
-          }
-        }
-        let seenNL = false;
-        while (i < text.length && this.classify(text[i], kind) === "ws") {
-          n++;
-          i++;
-          if (this.isNewline(text[i - 1])) {
-            if (seenNL) {
-              n = Math.max(n - 1, 0);
-              break;
-            }
-            seenNL = true;
-          }
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const { text, pos } = tp;
-        if (pos >= text.length) return 0;
-        let i = pos, n = 0;
-        const firstT = this.classify(text[i], kind);
-        if (firstT !== "ws") {
-          while (i < text.length && this.classify(text[i], kind) === firstT) {
-            n++;
-            i++;
-            if (n > this.MAX_SCAN) break;
-          }
-        }
-        let seenNL = false;
-        while (i < text.length && this.classify(text[i], kind) === "ws") {
-          n++;
-          i++;
-          if (this.isNewline(text[i - 1])) {
-            if (seenNL) {
-              n = Math.max(n - 1, 0);
-              break;
-            }
-            seenNL = true;
-          }
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      return 0;
-    }
-
-    nextEndDelta(kind) {
-      const el = this.getEditor();
-      const classifyAt = (text, idx) => this.classify(text[idx], kind);
-      const endDeltaFor = (text, pos) => {
-        if (pos >= text.length) return 0;
-        let i = pos, n = 0;
-        while (i < text.length && this.classify(text[i], kind) === "ws") {
-          n++;
-          i++;
-          if (n > this.MAX_SCAN) return Math.max(n - 1, 0);
-        }
-        if (i >= text.length) return Math.max(n - 1, 0);
-        const t = this.classify(text[i], kind);
-        const skippedWs = i !== pos;
-        // Vim `e`: on the last char of a word, go to the end of the NEXT
-        // word (not 0). Detect at-end when no ws was skipped and the next
-        // char is a different class.
-        if (!skippedWs) {
-          const atEnd = (pos + 1 >= text.length) || (this.classify(text[pos + 1], kind) !== t);
-          if (atEnd) {
-            while (i < text.length && this.classify(text[i], kind) === t) {
-              n++;
-              i++;
-              if (n > this.MAX_SCAN) break;
-            }
-            while (i < text.length && this.classify(text[i], kind) === "ws") {
-              n++;
-              i++;
-              if (n > this.MAX_SCAN) break;
-            }
-            if (i >= text.length) return 0;
-            const t2 = this.classify(text[i], kind);
-            let m = 0;
-            while (i < text.length && this.classify(text[i], kind) === t2) {
-              m++;
-              i++;
-              if (n + m > this.MAX_SCAN) break;
-            }
-            return n + Math.max(m - 1, 0);
-          }
-        }
-        let m = 0;
-        while (i < text.length && this.classify(text[i], kind) === t) {
-          m++;
-          i++;
-          if (n + m > this.MAX_SCAN) break;
-        }
-        return n + Math.max(m - 1, 0);
+        return lo;
       };
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        return endDeltaFor(el.value || "", el.selectionEnd);
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        return endDeltaFor(tp.text, tp.pos);
-      }
-      return 0;
+      return { first: firstBelow(top - 2), last: Math.max(0, firstBelow(bottom - 8) - 1) };
     }
-
-    prevStartDelta(kind) {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart, text = el.value;
-        if (pos <= 0) return 0;
-        let i = pos - 1, n = 0;
-        while (i >= 0 && this.classify(text[i], kind) === "ws") {
-          n++;
-          i--;
-          if (n > this.MAX_SCAN || i < 0) return n;
-        }
-        if (i < 0) return n;
-        const t = this.classify(text[i], kind);
-        while (i >= 0 && this.classify(text[i], kind) === t) {
-          n++;
-          i--;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const { text, pos } = tp;
-        if (pos <= 0) return 0;
-        let i = pos - 1, n = 0;
-        while (i >= 0 && this.classify(text[i], kind) === "ws") {
-          n++;
-          i--;
-          if (n > this.MAX_SCAN || i < 0) return n;
-        }
-        if (i < 0) return n;
-        const t = this.classify(text[i], kind);
-        while (i >= 0 && this.classify(text[i], kind) === t) {
-          n++;
-          i--;
-          if (n > this.MAX_SCAN) break;
-        }
-        return n;
-      }
-      return 0;
-    }
-
-    prevEndDelta(kind) {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        const pos = el.selectionStart, text = el.value;
-        if (pos <= 0) return 0;
-        let i = pos - 1, n = 0;
-        while (i >= 0 && this.classify(text[i], kind) === "ws") {
-          n++;
-          i--;
-          if (i < 0 || n > this.MAX_SCAN) return Math.max(n - 1, 0);
-        }
-        if (i < 0) return Math.max(n - 1, 0);
-        const t = this.classify(text[i], kind);
-        while (i >= 0 && this.classify(text[i], kind) === t) {
-          n++;
-          i--;
-          if (n > this.MAX_SCAN) break;
-        }
-        return Math.max(n - 1, 0);
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const { text, pos } = tp;
-        if (pos <= 0) return 0;
-        let i = pos - 1, n = 0;
-        while (i >= 0 && this.classify(text[i], kind) === "ws") {
-          n++;
-          i--;
-          if (i < 0 || n > this.MAX_SCAN) return Math.max(n - 1, 0);
-        }
-        if (i < 0) return Math.max(n - 1, 0);
-        const t = this.classify(text[i], kind);
-        while (i >= 0 && this.classify(text[i], kind) === t) {
-          n++;
-          i--;
-          if (n > this.MAX_SCAN) break;
-        }
-        return Math.max(n - 1, 0);
-      }
-      return 0;
-    }
-
-    findRightDelta(target, till) {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        const idx = el.value.indexOf(target, el.selectionStart + 1);
-        if (idx === -1) return 0;
-        const d = idx - el.selectionStart;
-        return till ? Math.max(d - 1, 0) : d;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const idx = tp.text.indexOf(target, tp.pos + 1);
-        if (idx === -1) return 0;
-        const d = idx - tp.pos;
-        return till ? Math.max(d - 1, 0) : d;
-      }
-      return 0;
-    }
-
-    findLeftDelta(target, till) {
-      const el = this.getEditor();
-      if (!el) return 0;
-      if (isTextareaOrInput(el)) {
-        const idx = el.value.lastIndexOf(target, el.selectionStart - 1);
-        if (idx === -1) return 0;
-        const d = el.selectionStart - idx;
-        return till ? Math.max(d - 1, 0) : d;
-      }
-      if (isContentEditable(el)) {
-        const tp = this.textAndPos();
-        if (!tp) return 0;
-        const idx = tp.text.lastIndexOf(target, tp.pos - 1);
-        if (idx === -1) return 0;
-        const d = tp.pos - idx;
-        return till ? Math.max(d - 1, 0) : d;
-      }
-      return 0;
-    }
-
-    matchPairMove(withShift) {
-      const pairs = { "(": ")", "[": "]", "{": "}", "<": ">" };
-      const rev = { ")": "(", "]": "[", "}": "{", ">": "<" };
-      const right = this.peekRightCharN(1);
-      const left = this.peekLeftCharN(1);
-      let dir, opener, closer;
-      // Caret ON an opener -> jump forward to its match.
-      if (right && pairs[right]) {
-        dir = "right";
-        opener = right;
-        closer = pairs[right];
-      } // Caret ON a closer -> jump back to its match.
-      else if (right && rev[right]) {
-        dir = "left";
-        opener = rev[right];
-        closer = right;
-      } // Caret just AFTER a closer -> jump back to its match.
-      else if (left && rev[left]) {
-        dir = "left";
-        opener = rev[left];
-        closer = left;
-      } else return false;
-      const tp = this.textAndPos();
-      if (!tp) return false;
-      const { text, pos } = tp;
-      if (dir === "right") {
-        let depth = 0;
-        for (let i = pos; i < text.length; i++) {
-          if (text[i] === opener) depth++;
-          else if (text[i] === closer) {
-            depth--;
-            if (depth === 0) {
-              this.moveRightBy(i - pos, withShift);
-              return true;
-            }
-          }
-        }
-      } else {
-        // Scan back over the closer under/before the caret.
-        let depth = 0;
-        for (let i = pos - (right && rev[right] ? 0 : 1); i >= 0; i--) {
-          if (text[i] === closer) depth++;
-          else if (text[i] === opener) {
-            depth--;
-            if (depth === 0) {
-              this.moveLeftBy(pos - i, withShift);
-              return true;
-            }
-          }
+    scroller() {
+      for (let n = this.el; n && n !== document.body; n = n.parentElement) {
+        if (n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) {
+          return n;
         }
       }
-      return false;
+      return document.scrollingElement;
     }
-
-    getSelAndRange() {
-      const el = this.getEditor();
-      if (!el || !isContentEditable(el)) return { sel: null, range: null };
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return { sel: null, range: null };
-      return { sel, range: sel.getRangeAt(0).cloneRange() };
+    scrollLines(n) {
+      this.scroller()?.scrollBy(0, n * lineHeight(this.el));
     }
-
-    getFocusPathAndOffset() {
-      return null;
-    }
-    resolvePath() {
-      return null;
-    }
-    setSelectionByPath() {
-      return false;
-    }
-    extractDocumentText() {
-      const el = this.getEditor();
-      if (!el) return "";
-      if (isTextareaOrInput(el)) return el.value;
-      if (isContentEditable(el)) return el.textContent || "";
-      return "";
+    scrollTo(where, line) {
+      const s = this.scroller();
+      if (!s) return;
+      const page = s === document.scrollingElement;
+      const top = page ? 0 : s.getBoundingClientRect().top;
+      const height = page ? innerHeight : s.clientHeight;
+      const space = { top: 0, center: 0.5, bottom: 1 }[where] * (height - lineHeight(this.el));
+      s.scrollBy(0, this.lineTop(line) - top - space);
     }
   }
+  RichSurface.cache = new WeakMap();
 
-  class MotionExecutor {
-    constructor(modeAPI, settingsAPI) {
-      this.modeAPI = modeAPI;
-      this.settingsAPI = settingsAPI || { getUseDisplayLines: () => false };
-      this.nav = new TextNavigator(getEditor);
-      this.lastFind = null;
-      this.vlDisp = null;
-      this.registers = { '"': { text: "", type: "char" } };
-      this._lastSelType = "char";
-      this._lastChange = null;
-      this.marks = {};
-      this._prevPos = null;
-      this._jumpList = [];
-      this._jumpIdx = -1;
-      this._changeList = [];
-      this._changeIdx = -1;
-      this._lastExitPos = null;
-      this._lastSearch = null;
-      this._histories = new WeakMap();
-      // Macro recording state
-      this.macroRecording = null;
-      this.macroKeys = [];
-      this.macros = {};
-      // Load persisted marks
-      this._loadMarks();
-      try {
-        const key = "vim_last_exit:" + (location && location.pathname ? location.pathname : "");
-        const raw = window.localStorage ? window.localStorage.getItem(key) : null;
-        if (raw) {
-          const obj = JSON.parse(raw);
-          if (obj && typeof obj.index === "number") this._lastExitPos = obj;
-        }
-      } catch (_) {}
-    }
+  // ---- executor ----
 
-    _getMarksKey() {
-      try {
-        return "vim_marks:" + (location && location.pathname ? location.pathname : "");
-      } catch (_) {
-        return "vim_marks:default";
-      }
-    }
-
-    _loadMarks() {
-      try {
-        const key = this._getMarksKey();
-        const raw = window.localStorage ? window.localStorage.getItem(key) : null;
-        if (raw) {
-          const obj = JSON.parse(raw);
-          if (obj && typeof obj === "object") {
-            this.marks = obj;
-          }
-        }
-      } catch (_) {}
-    }
-
-    _saveMarks() {
-      try {
-        const key = this._getMarksKey();
-        window.localStorage?.setItem(key, JSON.stringify(this.marks));
-      } catch (_) {}
-    }
-
-    _saveUndoState() {
-      const el = getEditor();
-      if (!el || !isTextareaOrInput(el)) return;
-      const history = this._history(el);
-      history.undo.push({ value: el.value, s: el.selectionStart, e: el.selectionEnd });
-      history.redo.length = 0;
-      if (history.undo.length > 200) history.undo.shift();
-    }
-
-    _history(el) {
-      if (!this._histories.has(el)) this._histories.set(el, { undo: [], redo: [] });
-      return this._histories.get(el);
-    }
-
-    _performUndo() {
-      const el = getEditor();
-      if (!el || !isTextareaOrInput(el)) {
-        document.execCommand("undo");
-        return;
-      }
-      const history = this._history(el);
-      if (history.undo.length === 0) return;
-      const st = history.undo[history.undo.length - 1];
-      const current = { value: el.value, s: el.selectionStart, e: el.selectionEnd };
-      if (commitInputValue(el, st.value, st.s, "historyUndo", null)) {
-        history.undo.pop();
-        history.redo.push(current);
-        el.setSelectionRange(st.s, st.e);
-      }
-    }
-
-    _performRedo() {
-      const el = getEditor();
-      if (!el || !isTextareaOrInput(el)) {
-        document.execCommand("redo");
-        return;
-      }
-      const history = this._history(el);
-      if (history.redo.length === 0) return;
-      const st = history.redo[history.redo.length - 1];
-      const current = { value: el.value, s: el.selectionStart, e: el.selectionEnd };
-      if (commitInputValue(el, st.value, st.s, "historyRedo", null)) {
-        history.redo.pop();
-        history.undo.push(current);
-        el.setSelectionRange(st.s, st.e);
-      }
-    }
-
-    exec(result) {
-      const el = getEditor();
-      // Refocusing an already active editing host resets Notion's selection
-      // to its title. Its focused text leaf is a descendant of that host.
-      let focused = document.activeElement;
-      while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
-      if (el && focused !== el && !el.contains(focused)) {
-        try {
-          el.focus({ preventScroll: true });
-        } catch (_) {
-          try {
-            el.focus();
-          } catch (_) {}
-        }
-      }
-      if (!el) return;
-      if (!result || !result.kind) return;
-      switch (result.kind) {
-        case "motion":
-          return this.execMotion(
-            result.motion.id,
-            result.count || 1,
-            this.modeAPI.isVisual(),
-            result.motion.args || {},
-          );
-        case "operator_motion":
-          return this.execOperatorMotion(result);
-        case "operator_self":
-          return this.execOperatorSelf(result);
-        case "operator_textobj":
-          return this.execOperatorTextObj(result);
-        case "visual_textobj":
-          this.selectTextObject(result.textobj);
-          return;
-        case "command": {
-          const curMode = this.modeAPI.getMode();
-          const modes = result.command && result.command.modes;
-          if (modes && !modes.includes(curMode)) return;
-          return this.execCommand(result.command.id, result);
-        }
-        default:
-          return;
-      }
-    }
-
-    setLastChange(change) {
-      this._lastChange = change;
-    }
-
-    replayLastChange(overrideCount) {
-      const c = this._lastChange;
-      if (!c) return false;
-      const useCount = overrideCount && overrideCount > 0 ? overrideCount : c.count || 1;
-      switch (c.type) {
-        case "operator_motion":
-          return this.execOperatorMotion({
-            operator: c.operator,
-            motion: c.motion,
-            count: useCount,
-            register: c.register,
-          });
-        case "operator_self":
-          return this.execOperatorSelf({
-            operator: c.operator,
-            count: useCount,
-            register: c.register,
-          });
-        case "operator_textobj":
-          return this.execOperatorTextObj({
-            operator: c.operator,
-            textobj: c.textobj,
-            register: c.register,
-          });
-        case "command":
-          return this.execCommand(c.id, {
-            count: useCount,
-            register: c.register,
-            command: { id: c.id, args: c.args || {}, modes: ["normal"] },
-          });
-        default:
-          return false;
-      }
-    }
-
-    _recordJumpBeforeMove() {
-      const ci = this.nav.caretIndex();
-      if (!ci || ci.index < 0) return;
-      this._prevPos = { index: ci.index };
-      const last = this._jumpList[this._jumpList.length - 1];
-      if (!last || last.index !== ci.index) this._jumpList.push({ index: ci.index });
-      this._jumpIdx = this._jumpList.length - 1;
-    }
-
-    _recordLastExit() {
-      try {
-        const ci = this.nav.caretIndex();
-        if (!ci || ci.index < 0) return;
-        this._lastExitPos = { index: ci.index };
-        window.localStorage?.setItem(
-          "vim_last_exit:" + (location?.pathname || ""),
-          JSON.stringify(this._lastExitPos),
-        );
-      } catch (_) {}
-    }
-
-    moveToCaretIndex(targetIndex) {
-      const ci = this.nav.caretIndex();
-      if (!ci || ci.index < 0) return;
-      this.nav.setCaretIndex(Math.max(ci.min, Math.min(targetIndex, ci.max)), false);
-    }
-
-    jumpToPosition(pos) {
-      if (pos) this.moveToCaretIndex(pos.index);
-    }
-    pushChangePosition() {
-      this._saveUndoState();
-    }
-
-    execMotion(id, count, withShift, args = {}) {
-      const S = withShift ? { shift: true } : {};
-      const nav = this.nav;
-      const curMode = this.modeAPI.getMode();
-      if (curMode === "visualLine") {
-        if (
-          [
-            "left",
-            "right",
-            "line_start",
-            "line_end",
-            "first_non_blank",
-            "last_non_blank",
-            "match_pair",
-          ].includes(id) || id.startsWith("word_") || id.startsWith("WORD_") ||
-          id.startsWith("find_") || id.startsWith("till_") || id === "repeat_ft" ||
-          id === "repeat_ft_back"
-        ) return;
-      }
-      switch (id) {
-        case "left":
-          repeat(count, () => Adapter.left(S));
-          break;
-        case "right":
-          repeat(count, () => Adapter.right(S));
-          break;
-        case "up":
-          if (curMode === "visualLine") {
-            this.visualLineUp(count);
-            break;
-          }
-          repeat(count, () => Adapter.up(S));
-          break;
-        case "down":
-          if (curMode === "visualLine") {
-            this.visualLineDown(count);
-            break;
-          }
-          repeat(count, () => Adapter.down(S));
-          break;
-        case "display_up":
-          repeat(count, () => Adapter.displayUp(S));
-          break;
-        case "display_down":
-          repeat(count, () => Adapter.displayDown(S));
-          break;
-        case "line_start":
-          Adapter.home(S);
-          break;
-        case "first_non_blank": {
-          Adapter.home({ shift: withShift });
-          const d = nav.firstNonBlankForwardDelta();
-          if (d > 0) nav.moveRightBy(d, withShift);
-          break;
-        }
-        case "first_non_blank_down": {
-          if (count > 1) repeat(count - 1, () => Adapter.down(S));
-          Adapter.home({ shift: withShift });
-          const d = nav.firstNonBlankForwardDelta();
-          if (d > 0) nav.moveRightBy(d, withShift);
-          break;
-        }
-        case "line_end":
-          Adapter.end(S);
-          break;
-        case "last_non_blank": {
-          Adapter.end(S);
-          let d = 0;
-          while (true) {
-            const ch = nav.peekLeftCharN(d + 1);
-            if (ch == null || !nav.isWhitespace(ch)) break;
-            d++;
-            if (d > nav.MAX_SCAN) break;
-          }
-          if (d > 0) nav.moveLeftBy(d, withShift);
-          break;
-        }
-        case "word_start_fwd":
-          for (let i = 0; i < count; i++) {
-            const d = nav.nextStartDelta("word");
-            if (d > 0) nav.moveRightBy(d, withShift);
-          }
-          break;
-        case "WORD_start_fwd":
-          for (let i = 0; i < count; i++) {
-            const d = nav.nextStartDelta("WORD");
-            if (d > 0) nav.moveRightBy(d, withShift);
-          }
-          break;
-        case "word_end_fwd":
-          for (let i = 0; i < count; i++) {
-            const d = nav.nextEndDelta("word");
-            if (d > 0) nav.moveRightBy(d, withShift);
-          }
-          break;
-        case "WORD_end_fwd":
-          for (let i = 0; i < count; i++) {
-            const d = nav.nextEndDelta("WORD");
-            if (d > 0) nav.moveRightBy(d, withShift);
-          }
-          break;
-        case "word_start_back":
-          for (let i = 0; i < count; i++) {
-            const d = nav.prevStartDelta("word");
-            if (d > 0) nav.moveLeftBy(d, withShift);
-          }
-          break;
-        case "WORD_start_back":
-          for (let i = 0; i < count; i++) {
-            const d = nav.prevStartDelta("WORD");
-            if (d > 0) nav.moveLeftBy(d, withShift);
-          }
-          break;
-        case "word_end_back":
-          for (let i = 0; i < count; i++) {
-            const d = nav.prevEndDelta("word");
-            if (d > 0) nav.moveLeftBy(d, withShift);
-          }
-          break;
-        case "WORD_end_back":
-          for (let i = 0; i < count; i++) {
-            const d = nav.prevEndDelta("WORD");
-            if (d > 0) nav.moveLeftBy(d, withShift);
-          }
-          break;
-        case "first_line":
-          Adapter.ctrlHome(S);
-          break;
-        case "last_line":
-          Adapter.ctrlEnd(S);
-          break;
-        case "screen_top":
-          Adapter.pageUp(S);
-          break;
-        case "screen_middle":
-          break;
-        case "screen_bottom":
-          Adapter.pageDown(S);
-          break;
-        case "scroll_down":
-          Adapter.down({ ...S });
-          break;
-        case "scroll_up":
-          Adapter.up({ ...S });
-          break;
-        case "page_up":
-          Adapter.pageUp(S);
-          break;
-        case "page_down":
-          Adapter.pageDown(S);
-          break;
-        case "half_page_down":
-          Adapter.pageDown(S);
-          break;
-        case "half_page_up":
-          Adapter.pageUp(S);
-          break;
-        case "middle_of_line": {
-          const tp = nav.textAndPos();
-          if (tp) {
-            const len = tp.text.length;
-            nav.setCaretIndex(Math.min(len, Math.floor(len / 2)), withShift);
-          }
-          break;
-        }
-        case "last_non_blank_end": {
-          Adapter.end({ shift: withShift });
-          let d = 0;
-          while (true) {
-            const ch = nav.peekLeftCharN(d + 1);
-            if (ch == null || !nav.isWhitespace(ch)) break;
-            d++;
-            if (d > nav.MAX_SCAN) break;
-          }
-          if (d > 0) nav.moveLeftBy(d, withShift);
-          break;
-        }
-        case "scroll_half_up":
-          repeat(count, () => Adapter.displayUp(S));
-          break;
-        case "scroll_half_down":
-          repeat(count, () => Adapter.displayDown(S));
-          break;
-        case "match_pair":
-          nav.matchPairMove(withShift);
-          break;
-        case "find_next": {
-          const ch = args.char;
-          if (!ch) break;
-          this.lastFind = { dir: "right", target: ch, till: false };
-          for (let i = 0; i < count; i++) {
-            const d = nav.findRightDelta(ch, false);
-            if (d > 0) nav.moveRightBy(d, withShift);
-          }
-          break;
-        }
-        case "till_next": {
-          const ch = args.char;
-          if (!ch) break;
-          this.lastFind = { dir: "right", target: ch, till: true };
-          for (let i = 0; i < count; i++) {
-            const d = nav.findRightDelta(ch, true);
-            if (d > 0) nav.moveRightBy(d, withShift);
-          }
-          break;
-        }
-        case "find_prev": {
-          const ch = args.char;
-          if (!ch) break;
-          this.lastFind = { dir: "left", target: ch, till: false };
-          for (let i = 0; i < count; i++) {
-            const d = nav.findLeftDelta(ch, false);
-            if (d > 0) nav.moveLeftBy(d, withShift);
-          }
-          break;
-        }
-        case "till_prev": {
-          const ch = args.char;
-          if (!ch) break;
-          this.lastFind = { dir: "left", target: ch, till: true };
-          for (let i = 0; i < count; i++) {
-            const d = nav.findLeftDelta(ch, true);
-            if (d > 0) nav.moveLeftBy(d, withShift);
-          }
-          break;
-        }
-        case "paragraph_fwd":
-          repeat(count, () => Adapter.ctrlDown(S));
-          break;
-        case "paragraph_back":
-          repeat(count, () => Adapter.ctrlUp(S));
-          break;
-        case "repeat_ft": {
-          const lf = this.lastFind;
-          if (!lf) break;
-          for (let i = 0; i < count; i++) {
-            const d = lf.dir === "right"
-              ? nav.findRightDelta(lf.target, lf.till)
-              : nav.findLeftDelta(lf.target, lf.till);
-            if (d > 0) {
-              if (lf.dir === "right") nav.moveRightBy(d, withShift);
-              else nav.moveLeftBy(d, withShift);
-            }
-          }
-          break;
-        }
-        case "repeat_ft_back": {
-          const lf = this.lastFind;
-          if (!lf) break;
-          for (let i = 0; i < count; i++) {
-            const d = lf.dir === "right"
-              ? nav.findLeftDelta(lf.target, lf.till)
-              : nav.findRightDelta(lf.target, lf.till);
-            if (d > 0) {
-              if (lf.dir === "right") nav.moveLeftBy(d, withShift);
-              else nav.moveRightBy(d, withShift);
-            }
-          }
-          break;
-        }
-        default:
-          break;
-      }
-      // Vim inclusive motions (e/E/f/F/%/ge/gE) include the target char,
-      // but shift-selections are end-exclusive. Extend once so visual `ve`
-      // and operators `de`/`df(` take the target. Exclusive motions
-      // (w/W/t/T/0/^/$) need no adjustment ($ already ends exclusive).
-      // Only when a selection was actually made (target found).
-      if (withShift) {
-        try {
-          let inclusive = false;
-          if (
-            id === "word_end_fwd" || id === "WORD_end_fwd" ||
-            id === "word_end_back" || id === "WORD_end_back" ||
-            id === "find_next" || id === "find_prev" ||
-            id === "match_pair"
-          ) {
-            inclusive = true;
-          } else if (id === "repeat_ft" || id === "repeat_ft_back") {
-            const lf = this.lastFind;
-            if (lf && !lf.till) inclusive = true;
-          }
-          if (inclusive) {
-            const el = getEditor();
-            if (el && isTextareaOrInput(el)) {
-              const s = el.selectionStart, e = el.selectionEnd;
-              if (e > s && e < (el.value || "").length) {
-                try {
-                  el.setSelectionRange(s, e + 1);
-                } catch (_) {}
-              }
-            } else if (el && isContentEditable(el)) {
-              try {
-                this.nav.moveRightBy(1, true);
-              } catch (_) {}
-            }
-          }
-        } catch (_) {}
-      }
-    }
-
-    selectByMotion(motion, count) {
-      this.execMotion(motion.id, count, true, motion.args || {});
-    }
-
-    applyOperator(op, register) {
-      const el = getEditor();
-      if (!el) return;
-      const setReg = (name, text, type) => {
-        const r = name && typeof name === "string" ? name : '"';
-        const obj = { text: text || "", type: type || "char" };
-        this.registers[r] = obj;
-        this.registers['"'] = obj;
-      };
-      const getSelText = () =>
-        isTextareaOrInput(el)
-          ? el.value.substring(el.selectionStart, el.selectionEnd)
-          : ceSelectionText();
-
-      switch (op) {
-        case "delete": {
-          const s = getSelText();
-          if (s && s.length) {
-            setReg(register, s, this._lastSelType || "char");
-            this.insertReplacementText("");
-          } else Adapter.delete({});
-          return;
-        }
-        case "yank": {
-          const s = getSelText();
-          if (s && s.length) setReg(register, s, this._lastSelType || "char");
-          try {
-            if (s && s.length && navigator.clipboard) {
-              navigator.clipboard.writeText(s).catch(() => {});
-            } else document.execCommand("copy");
-          } catch (_) {}
-          if (isContentEditable(el)) {
-            const sel = window.getSelection();
-            if (sel?.collapseToEnd) sel.collapseToEnd();
-          } else if (isTextareaOrInput(el)) el.setSelectionRange(el.selectionEnd, el.selectionEnd);
-          return;
-        }
-        case "change": {
-          const s = getSelText();
-          if (s && s.length) {
-            setReg(register, s, this._lastSelType || "char");
-            this.insertReplacementText("");
-          } else Adapter.delete({});
-          this.modeAPI.setMode("insert");
-          return;
-        }
-        case "indent": {
-          this.insertReplacementText("\t");
-          return;
-        }
-        case "dedent": {
-          if (isTextareaOrInput(el)) {
-            const pos = el.selectionStart,
-              text = el.value,
-              ls = lineStartAt(text, pos);
-            const fix = (rm) => {
-              try {
-                const c = Math.max(ls, pos - rm);
-                el.setSelectionRange(c, c);
-              } catch (_) {}
-            };
-            if (text[ls] === "\t") {
-              spliceInput(el, ls, ls + 1, "", "deleteContentBackward");
-              fix(1);
-            } else if (text.substring(ls, ls + 2) === "  ") {
-              spliceInput(el, ls, ls + 2, "", "deleteContentBackward");
-              fix(2);
-            }
-          }
-          return;
-        }
-        case "reindent": {
-          const s = getSelText();
-          if (!s || !s.length) return;
-          this.insertReplacementText(this.indentBlock(s, this.computeCurrentLineIndent() || ""));
-          return;
-        }
-        case "reflow": {
-          const s = getSelText();
-          if (s && s.length) this.insertReplacementText(this.reflowString(s));
-          return;
-        }
-        case "toggle_case": {
-          const s = getSelText();
-          if (s && s.length) {
-            this.insertReplacementText(
-              Array.from(s).map((c) => {
-                const l = c.toLowerCase(), u = c.toUpperCase();
-                return c === l && c !== u ? u : c === u && c !== l ? l : c;
-              }).join(""),
-            );
-          }
-          return;
-        }
-        case "lowercase": {
-          const s = getSelText();
-          if (s && s.length) this.insertReplacementText(s.toLowerCase());
-          return;
-        }
-        case "uppercase": {
-          const s = getSelText();
-          if (s && s.length) this.insertReplacementText(s.toUpperCase());
-          return;
-        }
-        default:
-          return;
-      }
-    }
-
-    execOperatorMotion(result) {
-      const { operator, count = 1, opCount } = result;
-      let motion = result.motion;
-      const times = Math.min(10000, count * (opCount || 1));
-      this._lastSelType = "char";
-      // Vim quirk: 'cw' and 'cW' behave like 'ce' and 'cE' so trailing
-      // whitespace is preserved (matches vim_docs_executor.js).
-      if (operator === "change") {
-        if (motion && motion.id === "word_start_fwd") {
-          motion = { id: "word_end_fwd", args: motion.args || {} };
-        } else if (motion && motion.id === "WORD_start_fwd") {
-          motion = { id: "WORD_end_fwd", args: motion.args || {} };
-        }
-      }
-      this.selectByMotion(motion, times);
-      // Inclusive adjustment lives in execMotion (withShift): shift-selections
-      // are end-exclusive, so `e`/`f`/`%` extend by one there. No extra work
-      // here to avoid double-counting.
-      this.applyOperator(operator, result.register);
-      this.setLastChange({
-        type: "operator_motion",
-        operator,
-        motion: { id: motion.id, args: motion.args || {} },
-        count: times,
-        register: result.register,
-      });
-    }
-
-    // Park the textarea caret on the first non-blank of its line
-    // (line start when the line is empty), like Vim after dd/>>/p.
-    _parkOnFirstNonBlank() {
-      try {
-        const el = getEditor();
-        if (!el || !isTextareaOrInput(el)) return;
-        const text = el.value || "";
-        const pos = Math.max(0, Math.min(el.selectionStart, text.length));
-        const ls = lineStartAt(text, pos);
-        let le = text.indexOf("\n", pos);
-        if (le === -1) le = text.length;
-        let p = ls;
-        while (p < le && (text[p] === " " || text[p] === "\t")) p++;
-        try {
-          el.setSelectionRange(p, p);
-        } catch (_) {}
-      } catch (_) {}
-    }
-
-    // Whole-line range [ls, le) for `count` lines at the caret, Vim-style:
-    // the range includes the trailing newline except on the last line.
-    // Returns null when there is no editor.
-    _wholeLineRange(count) {
-      try {
-        const el = getEditor();
-        if (!el) return null;
-        if (isTextareaOrInput(el)) {
-          const text = el.value || "";
-          const pos = Math.max(0, Math.min(el.selectionStart, text.length));
-          const ls = lineStartAt(text, pos);
-          let le = text.indexOf("\n", pos);
-          if (le === -1) le = text.length;
-          for (let i = 1; i < (count || 1); i++) {
-            const ne = text.indexOf("\n", le + 1);
-            le = ne === -1 ? text.length : ne;
-          }
-          const hasBreak = le < text.length;
-          if (hasBreak) le++;
-          return { ls, le, hasBreak, text: text.substring(ls, le) };
-        }
-        const tp = this.nav.textAndPos();
-        if (!tp) return null;
-        const { text, pos } = tp;
-        const ls = lineStartAt(text, pos);
-        let le = text.indexOf("\n", pos);
-        if (le === -1) le = text.length;
-        for (let i = 1; i < (count || 1); i++) {
-          const ne = text.indexOf("\n", le + 1);
-          le = ne === -1 ? text.length : ne;
-        }
-        const hasBreak = le < text.length;
-        if (hasBreak) le++;
-        return { ls, le, hasBreak, text: text.substring(ls, le), tp };
-      } catch (_) {}
-      return null;
-    }
-
-    // Contenteditable: after a whole-line delete, drop up to `maxRemove`
-    // empty blocks at the caret. DOM ranges remove text but not structural
-    // breaks, so without this dd blanks lines instead of removing them.
-    // Never removes the editor's last surviving block.
-    _ceCollapseEmptyBlocks(maxRemove) {
-      try {
-        const el = getEditor();
-        if (!el || !isContentEditable(el)) return;
-        let removed = 0, guard = 0;
-        while (removed < maxRemove && guard++ < 32) {
-          const sel = window.getSelection();
-          if (!sel || !sel.rangeCount) return;
-          let node = sel.getRangeAt(0).startContainer;
-          if (!node) return;
-          if (node.nodeType === 3) node = node.parentNode;
-          while (node && node !== el && !(node.nodeType === 1 && ceIsBlock(node))) {
-            try {
-              node = node.parentNode;
-            } catch (_) {
-              node = null;
-            }
-          }
-          if (!node || node === el) return;
-          let empty = true;
-          try {
-            if ((node.textContent || "").length > 0) empty = false;
-            else {
-              const kids = node.childNodes || [];
-              for (let i = 0; i < kids.length; i++) {
-                if (kids[i].nodeType === 1 && kids[i].tagName !== "BR") {
-                  empty = false;
-                  break;
-                }
-              }
-            }
-          } catch (_) {
-            empty = false;
-          }
-          if (!empty) return;
-          // Keep one block: an emptied editor still needs a caret home.
-          let others = false;
-          try {
-            const parent = node.parentNode;
-            if (parent) {
-              const sibs = parent.childNodes || [];
-              for (let i = 0; i < sibs.length; i++) {
-                if (sibs[i] === node) continue;
-                const s = sibs[i];
-                if (s.nodeType === 3 ? (s.nodeValue || "").length > 0 : true) {
-                  others = true;
-                  break;
-                }
-              }
-              if (!others && parent !== el) others = true;
-            }
-          } catch (_) {
-            others = false;
-          }
-          if (!others) return;
-          try {
-            const parent = node.parentNode;
-            let idx = 0;
-            try {
-              idx = Array.prototype.indexOf.call(parent.childNodes, node);
-            } catch (_) {}
-            parent.removeChild(node);
-            try {
-              fireInputEvents(el, "deleteContentBackward", null);
-            } catch (_) {}
-            removed++;
-            try {
-              const r = document.createRange();
-              r.setStart(parent, Math.max(0, Math.min(idx, parent.childNodes.length)));
-              r.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(r);
-            } catch (_) {}
-          } catch (_) {
-            return;
-          }
-        }
-      } catch (_) {}
-    }
-
-    // Contenteditable: after cc over N > 1 lines, keep the caret's empty
-    // line and drop up to `n` empty block siblings after it.
-    _ceDropEmptyBlocksAfterCaret(n) {
-      try {
-        const el = getEditor();
-        if (!el || !isContentEditable(el) || !(n > 0)) return;
-        for (let i = 0; i < n; i++) {
-          const sel = window.getSelection();
-          if (!sel || !sel.rangeCount) return;
-          let node = sel.getRangeAt(0).startContainer;
-          if (!node) return;
-          if (node.nodeType === 3) node = node.parentNode;
-          while (node && node !== el && !(node.nodeType === 1 && ceIsBlock(node))) {
-            try {
-              node = node.parentNode;
-            } catch (_) {
-              node = null;
-            }
-          }
-          if (!node || node === el) return;
-          let sib = null;
-          try {
-            let s = node.nextSibling;
-            while (s) {
-              if (s.nodeType === 1 && ceIsBlock(s)) {
-                sib = s;
-                break;
-              }
-              if (s.nodeType === 1 || ((s.nodeValue || "").length > 0)) break;
-              s = s.nextSibling;
-            }
-          } catch (_) {
-            sib = null;
-          }
-          if (!sib) return;
-          let empty = true;
-          try {
-            if ((sib.textContent || "").length > 0) empty = false;
-            else {
-              const kids = sib.childNodes || [];
-              for (let k = 0; k < kids.length; k++) {
-                if (kids[k].nodeType === 1 && kids[k].tagName !== "BR") {
-                  empty = false;
-                  break;
-                }
-              }
-            }
-          } catch (_) {
-            empty = false;
-          }
-          if (!empty) return;
-          try {
-            sib.parentNode && sib.parentNode.removeChild(sib);
-          } catch (_) {
-            return;
-          }
-          try {
-            fireInputEvents(el, "deleteContentBackward", null);
-          } catch (_) {}
-        }
-      } catch (_) {}
-    }
-
-    execOperatorSelf(result) {
-      // Vim: counts before and after the operator both apply (2dd and d2d
-      // delete two lines). The parser splits them into count/opCount.
-      const { operator, count = 1 } = result;
-      const times = Math.min(10000, count * (result.opCount || 1));
-      const el = getEditor();
-      if (!el) return;
-      const regName = result.register && typeof result.register === "string"
-        ? result.register
-        : '"';
-      const setLineReg = (s) => {
-        if (!s || !s.length) return;
-        const obj = { text: s, type: "line" };
-        this.registers[regName] = obj;
-        this.registers['"'] = obj;
-      };
-      if (operator === "delete") {
-        const left = this.nav.peekLeftCharN(1), right = this.nav.peekRightCharN(1);
-        if (
-          (left == null || this.nav.isNewline(left)) && (right == null || this.nav.isNewline(right))
-        ) {
-          this._saveUndoState();
-          Adapter.backspace({});
-          this._lastSelType = "line";
-          this._parkOnFirstNonBlank();
-          this.setLastChange({
-            type: "operator_self",
-            operator,
-            count: times,
-            register: result.register,
-          });
-          return;
-        }
-      }
-      const range = this._wholeLineRange(times);
-      if (!range) return;
-      this._lastSelType = "line";
-      setLineReg(range.text);
-      const done = (extra) => {
-        this.setLastChange(
-          Object.assign({
-            type: "operator_self",
-            operator,
-            count: times,
-            register: result.register,
-          }, extra || {}),
-        );
-      };
-      switch (operator) {
-        case "delete": {
-          this._saveUndoState();
-          if (isTextareaOrInput(el)) {
-            // Last line carries no trailing newline: extend over the
-            // preceding one so we delete exactly one line (Vim never eats
-            // the neighbor's break, and never leaves one behind).
-            let { ls, le } = range;
-            if (!range.hasBreak && ls > 0 && el.value[ls - 1] === "\n") ls -= 1;
-            if (le > ls) spliceInput(el, ls, le, "", "deleteContentBackward");
-            this._parkOnFirstNonBlank();
-          } else if (isContentEditable(el)) {
-            if (range.le > range.ls) {
-              const tp = range.tp || this.nav.textAndPos();
-              if (tp) this.nav.selectModelRange(tp, range.ls, range.le, false);
-              Adapter.backspace({});
-              // DOM ranges remove text but not structural breaks: the
-              // emptied <p>/<div> linger as blank lines. Re-anchor the caret
-              // onto the emptied line (deletion leaves it at the range end
-              // in some engines) and collapse the leftovers so dd removes
-              // lines instead of blanking them.
-              try {
-                const fresh = this.nav.textAndPos();
-                if (fresh) {
-                  const at = Math.min(range.ls, fresh.text.length);
-                  this.nav.selectModelRange(fresh, at, at, false);
-                }
-              } catch (_) {}
-              this._ceCollapseEmptyBlocks(times);
-            }
-          }
-          done();
-          return;
-        }
-        case "yank": {
-          // No text change: leave the caret on the yanked line.
-          if (isTextareaOrInput(el)) {
-            try {
-              el.setSelectionRange(range.ls, range.ls);
-            } catch (_) {}
-          } else if (isContentEditable(el)) {
-            const tp = range.tp || this.nav.textAndPos();
-            if (tp) this.nav.selectModelRange(tp, range.ls, range.ls, false);
-          }
-          done();
-          return;
-        }
-        case "change": {
-          this._saveUndoState();
-          if (isTextareaOrInput(el)) {
-            // Empty the lines but keep them (middle lines keep their break).
-            spliceInput(
-              el,
-              range.ls,
-              range.le,
-              range.hasBreak ? "\n" : "",
-              "insertReplacementText",
-            );
-            try {
-              el.setSelectionRange(range.ls, range.ls);
-            } catch (_) {}
-          } else if (isContentEditable(el)) {
-            if (range.le > range.ls) {
-              const tp = range.tp || this.nav.textAndPos();
-              if (tp) this.nav.selectModelRange(tp, range.ls, range.le, false);
-              Adapter.backspace({});
-              // Re-anchor the caret onto the kept empty line, then drop any
-              // extras after it (Ncc with N > 1 keeps exactly one).
-              try {
-                const fresh = this.nav.textAndPos();
-                if (fresh) {
-                  const at = Math.min(range.ls, fresh.text.length);
-                  this.nav.selectModelRange(fresh, at, at, false);
-                }
-              } catch (_) {}
-              this._ceDropEmptyBlocksAfterCaret(Math.max(0, times - 1));
-            }
-          }
-          this.modeAPI.setMode("insert");
-          done();
-          return;
-        }
-        case "indent":
-        case "dedent":
-        case "reindent":
-        case "toggle_case":
-        case "lowercase":
-        case "uppercase": {
-          const s = range.text;
-          if (!s || !s.length) {
-            done();
-            return;
-          }
-          let out = s;
-          if (operator === "indent") {
-            out = s.split("\n").map((
-              ln,
-              i,
-              arr,
-            ) => (i === arr.length - 1 && ln === "" ? ln : "\t" + ln)).join("\n");
-          } else if (operator === "dedent") {
-            out = s.split("\n").map((ln) =>
-              ln.startsWith("\t") ? ln.slice(1) : ln.replace(/^ {1,2}/, "")
-            ).join("\n");
-          } else if (operator === "reindent") {
-            // Reuse the visual-mode rule (first line's indent wins) so ==
-            // matches the rest of the engine instead of deleting text.
-            if (isTextareaOrInput(el)) {
-              try {
-                el.setSelectionRange(range.ls, range.le);
-              } catch (_) {}
-              out = this.indentBlock(s, this.computeCurrentLineIndent() || "");
-            } else {
-              out = s;
-            }
-          } else if (operator === "lowercase") {
-            out = s.toLowerCase();
-          } else if (operator === "uppercase") {
-            out = s.toUpperCase();
-          } else {
-            out = Array.from(s).map((c) => {
-              const l = c.toLowerCase(), u = c.toUpperCase();
-              return c === l && c !== u ? u : c === u && c !== l ? l : c;
-            }).join("");
-          }
-          this._saveUndoState();
-          if (isTextareaOrInput(el)) {
-            spliceInput(el, range.ls, range.le, out, "insertReplacementText");
-            // splice leaves the caret after the replaced region; rewind to
-            // the first line so we park on it, like Vim.
-            try {
-              el.setSelectionRange(range.ls, range.ls);
-            } catch (_) {}
-            this._parkOnFirstNonBlank();
-          } else if (isContentEditable(el)) {
-            const tp = range.tp || this.nav.textAndPos();
-            if (tp) this.nav.selectModelRange(tp, range.ls, range.le, false);
-            this.insertReplacementText(out);
-          }
-          done();
-          return;
-        }
-        default: {
-          done();
-          return;
-        }
-      }
-    }
-
-    execOperatorTextObj(result) {
-      const { operator, textobj } = result;
-      if (!textobj?.type) return;
-      if (!this.selectTextObject(textobj)) return;
-      this._lastSelType =
-        (textobj.type === "paragraph_inner" || textobj.type === "paragraph_around")
-          ? "line"
-          : "char";
-      this.applyOperator(operator, result.register);
-      this.setLastChange({
-        type: "operator_textobj",
-        operator,
-        textobj,
-        register: result.register,
-      });
-    }
-
-    selectTextObject(textobj) {
-      const t = textobj.type, del = textobj.delims || [];
-      switch (t) {
-        case "word":
-          return this.selectWordLike("word", false);
-        case "word_around":
-          return this.selectWordLike("word", true);
-        case "WORD":
-          return this.selectWordLike("WORD", false);
-        case "WORD_around":
-          return this.selectWordLike("WORD", true);
-        case "paren_inner":
-          return this.selectDelims(del[0] || "(", del[1] || ")", false);
-        case "paren_around":
-          return this.selectDelims(del[0] || "(", del[1] || ")", true);
-        case "quote_inner":
-          return del[0] ? this.selectQuote(del[0], false) : false;
-        case "quote_around":
-          return del[0] ? this.selectQuote(del[0], true) : false;
-        case "paragraph_inner":
-          return this.selectParagraph(false);
-        case "paragraph_around":
-          return this.selectParagraph(true);
-        case "sentence_inner":
-          return this.selectSentence(false);
-        case "sentence_around":
-          return this.selectSentence(true);
-        case "tag_inner":
-          return this.selectTag(false);
-        case "tag_around":
-          return this.selectTag(true);
-        default:
-          return false;
-      }
-    }
-
-    selectWordLike(kind, around) {
-      const tp = this.nav.textAndPos();
-      if (!tp || !tp.text.length) return false;
-      const { text } = tp;
-      const pos = Math.min(tp.pos, text.length - 1);
-      const category = this.nav.classify(text[pos], kind);
-      let lo = pos, hi = pos + 1;
-      while (lo > 0 && this.nav.classify(text[lo - 1], kind) === category) lo--;
-      while (hi < text.length && this.nav.classify(text[hi], kind) === category) hi++;
-      if (around) {
-        if (category === "ws" && hi < text.length) {
-          const next = this.nav.classify(text[hi], kind);
-          while (hi < text.length && this.nav.classify(text[hi], kind) === next) hi++;
-        } else {
-          const end = hi;
-          while (hi < text.length && this.nav.isWhitespace(text[hi])) hi++;
-          if (hi === end) { while (lo > 0 && this.nav.isWhitespace(text[lo - 1])) lo--; }
-        }
-      }
-      return this.nav.selectModelRange(tp, lo, hi, false);
-    }
-
-    selectDelims(open, close, includeDelims) {
-      const ld = this.findEnclosingOpenDelta(open, close);
-      if (ld == null) return false;
-      this.nav.moveLeftBy(ld, false);
-      if (!includeDelims) this.nav.moveRightBy(1, false);
-      const rd = this.findMatchingCloseFromHere(open, close, includeDelims);
-      if (rd == null) return false;
-      this.nav.moveRightBy(rd, true);
-      return true;
-    }
-
-    selectQuote(q, includeDelim) {
-      const el = getEditor();
-      if (!el) return false;
-      const tp = this.nav.textAndPos();
-      if (!tp) return false;
-      const { text, pos } = tp;
-      let li = -1;
-      for (let i = pos - 1; i >= 0; i--) {
-        if (text[i] === q) {
-          li = i;
-          break;
-        }
-      }
-      if (li === -1) return false;
-      let ri = -1;
-      for (let i = li + 1; i < text.length; i++) {
-        if (text[i] === q) {
-          ri = i;
-          break;
-        }
-      }
-      if (ri === -1) return false;
-      return this.nav.selectModelRange(
-        tp,
-        includeDelim ? li : li + 1,
-        includeDelim ? ri + 1 : ri,
-        false,
-      );
-    }
-
-    selectParagraph(around) {
-      const el = getEditor();
-      if (!el) return false;
-      const tp = this.nav.textAndPos();
-      if (!tp) return false;
-      const { text, pos } = tp;
-      if (isTextareaOrInput(el)) {
-        const ls = lineStartAt(text, pos);
-        let ps = ls;
-        for (let i = ls - 1; i >= 1; i--) {
-          if (text[i] === "\n" && text[i - 1] === "\n") {
-            ps = i + 1;
-            break;
-          }
-        }
-        if (ls === 0) ps = 0;
-        let pe = text.indexOf("\n\n", pos);
-        if (pe === -1) pe = text.length;
-        if (!around) { while (ps < pe && text[ps] === "\n") ps++; }
-        el.setSelectionRange(ps, pe);
-        return true;
-      }
-      // Rich text: each block is a paragraph (model joins blocks with \n).
-      const ls = lineStartAt(text, pos);
-      let le = text.indexOf("\n", pos);
-      if (le === -1) le = text.length;
-      if (around && le < text.length) le++;
-      return this.nav.selectModelRange(tp, ls, le, false);
-    }
-
-    selectSentence(around) {
-      const isEnd = (c) => c === "." || c === "!" || c === "?";
-      const el = getEditor();
-      if (!el) return false;
-      const tp = this.nav.textAndPos();
-      if (!tp) return false;
-      const { text, pos } = tp;
-      let s = pos;
-      for (let i = pos - 1; i >= 0; i--) {
-        if (isEnd(text[i])) {
-          s = i + 1;
-          break;
-        }
-        if (i === 0) s = 0;
-      }
-      let e = pos;
-      for (let i = pos; i < text.length; i++) {
-        if (isEnd(text[i])) {
-          e = i + 1;
-          break;
-        }
-        if (i === text.length - 1) e = text.length;
-      }
-      if (!around) { while (s < e && text[s] === " ") s++; }
-      return this.nav.selectModelRange(tp, s, e, false);
-    }
-
-    selectTag(around) {
-      const el = getEditor();
-      if (!el) return false;
-      if (isTextareaOrInput(el)) {
-        const tp = this.nav.textAndPos();
-        if (!tp) return false;
-        const { text, pos } = tp;
-        let li = -1;
-        for (let i = pos - 1; i >= 0; i--) {
-          if (text[i] === "<") {
-            li = i;
-            break;
-          }
-        }
-        if (li === -1) return false;
-        let tn = "";
-        for (let i = li + 1; i < text.length; i++) {
-          if (/\s|>|\//.test(text[i])) break;
-          tn += text[i];
-        }
-        if (!tn) return false;
-        const op = `<${tn}`, cp = `</${tn}`;
-        let depth = 0, ri = -1;
-        for (let i = li; i < text.length; i++) {
-          if (text.substring(i, i + op.length) === op) depth++;
-          if (text.substring(i, i + cp.length) === cp) {
-            if (depth === 1) {
-              ri = i + cp.length;
-              break;
-            }
-            depth--;
-          }
-        }
-        if (ri === -1) return false;
-        el.setSelectionRange(around ? li : li + 1, around ? ri : ri - 1);
-        return true;
-      }
-      // Rich text has real elements: it/vit select the nearest ancestor
-      // element's contents (inner) or the element itself (around).
-      if (isContentEditable(el)) {
-        try {
-          const sel = window.getSelection();
-          if (!sel || sel.rangeCount === 0) return false;
-          let node = sel.getRangeAt(0).startContainer;
-          if (node.nodeType === 3) node = node.parentNode;
-          while (node && node !== el && node.nodeType === 1) {
-            if (
-              /^(B|I|U|EM|STRONG|A|CODE|SPAN|P|DIV|LI|H1|H2|H3|H4|H5|H6|BLOCKQUOTE|PRE|TD|TH)$/
-                .test(node.tagName)
-            ) {
-              const r = document.createRange();
-              if (around) r.selectNode(node);
-              else r.selectNodeContents(node);
-              sel.removeAllRanges();
-              sel.addRange(r);
-              return true;
-            }
-            node = node.parentNode;
-          }
-        } catch (_) {}
-        return false;
-      }
-      return false;
-    }
-
-    findEnclosingOpenDelta(open, close) {
-      const tp = this.nav.textAndPos();
-      if (!tp) return null;
-      const { text, pos } = tp;
-      let depth = 0;
-      for (let i = pos - 1; i >= 0; i--) {
-        if (text[i] === close) depth++;
-        else if (text[i] === open) {
-          if (depth === 0) return pos - i;
-          depth--;
-        }
-      }
-      return null;
-    }
-
-    findMatchingCloseFromHere(open, close, includeDelims) {
-      const tp = this.nav.textAndPos();
-      if (!tp) return null;
-      const { text, pos } = tp;
-      let depth = 0;
-      for (let i = pos; i < text.length; i++) {
-        if (text[i] === open) depth++;
-        else if (text[i] === close) {
-          if (depth === 0) return includeDelims ? i - pos + 1 : i - pos;
-          depth--;
-        }
-      }
-      return null;
-    }
-
-    selectWholeLines(count) {
-      const el = getEditor();
-      if (!el) return;
-      const tp = this.nav.textAndPos();
-      if (!tp) return;
-      const { text, pos } = tp;
-      if (isTextareaOrInput(el)) {
-        const ls = lineStartAt(text, pos);
-        let le = text.indexOf("\n", pos);
-        if (le === -1) le = text.length;
-        for (let i = 1; i < count; i++) {
-          const ne = text.indexOf("\n", le + 1);
-          le = ne === -1 ? text.length : ne;
-        }
-        if (le < text.length) le++;
-        el.setSelectionRange(ls, le);
-      } else if (isContentEditable(el)) {
-        const ls = lineStartAt(text, pos);
-        let le = text.indexOf("\n", pos);
-        if (le === -1) le = text.length;
-        for (let i = 1; i < count; i++) {
-          const ne = text.indexOf("\n", le + 1);
-          le = ne === -1 ? text.length : ne;
-        }
-        if (le < text.length) le++;
-        this.nav.selectModelRange(tp, ls, le, false);
-      }
-    }
-
-    // Vim-faithful insert-exit: the cursor moves left 1 unless at the
-    // beginning of a line/document — clamped to LINE start so Esc at column
-    // 0 never jumps to the previous line. Textarea/input carets are driven
-    // ONLY via selectionStart (never via the document selection, which pages
-    // like Google keep alive in overlays and which yanked carets to 0).
-    _parkCaretAfterInsert() {
-      try {
-        const el = getEditor();
-        if (!el) return;
-        if (isTextareaOrInput(el)) {
-          const pos = typeof el.selectionStart === "number" ? el.selectionStart : 0;
-          const text = el.value || "";
-          const lineStart = lineStartAt(text, pos);
-          if (pos > 0 && pos > lineStart) {
-            const np = previousChar(text, pos);
-            try {
-              el.setSelectionRange(np, np);
-            } catch (_) {}
-          } else {
-            try {
-              el.setSelectionRange(pos, pos);
-            } catch (_) {}
-          }
-        } else if (isContentEditable(el)) {
-          collapseDocSelectionToEnd();
-          try {
-            const ch = this.nav.peekLeftCharN(1);
-            if (ch != null && !this.nav.isNewline(ch)) Adapter.left({});
-          } catch (_) {}
-        }
-      } catch (_) {}
-    }
-
-    execCommand(id, result) {
-      const count = result.count || 1;
-      switch (id) {
-        case "insert_temp_normal": {
-          if (this.modeAPI?.setTempNormal) this.modeAPI.setTempNormal(true);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "focus_next": {
-          if (this.modeAPI?.focusNext) this.modeAPI.focusNext();
-          return;
-        }
-        case "visual_block_mode": {
-          const cm = this.modeAPI.getMode();
-          if (cm === "visual") {
-            // Switch from visual to visual block
-            this.modeAPI.setMode("visualBlock");
-          } else if (cm === "visualLine") {
-            this.modeAPI.setMode("visualBlock");
-          } else {
-            this.modeAPI.setMode("visualBlock");
-            Adapter.home({});
-            Adapter.end({ shift: true });
-          }
-          return;
-        }
-        case "open_overlay": {
-          // Manual escape hatch: open the overlay editor for the current
-          // field regardless of framework auto-detection (Ctrl+;).
-          if (this.modeAPI?.openOverlay) this.modeAPI.openOverlay();
-          return;
-        }
-        case "insert_before":
-          this._saveUndoState();
-          this.modeAPI.setMode("insert");
-          return;
-        case "insert_start_line":
-          Adapter.home({});
-          this._saveUndoState();
-          this.modeAPI.setMode("insert");
-          return;
-        case "append_after":
-          Adapter.right({});
-          this._saveUndoState();
-          this.modeAPI.setMode("insert");
-          return;
-        case "append_end_line":
-          Adapter.end({});
-          this._saveUndoState();
-          this.modeAPI.setMode("insert");
-          return;
-        case "open_below": {
+  class Executor extends globalThis.VimCore {
+    constructor(modeAPI) {
+      const surfaces = new WeakMap();
+      super(Object.assign(Object.create(modeAPI), {
+        surface() {
           const el = getEditor();
-          if (isTextareaOrInput(el)) {
-            this._saveUndoState();
-            const pos = el.selectionStart, text = el.value;
-            const le = text.indexOf("\n", pos);
-            const ip = le === -1 ? text.length : le;
-            spliceInput(el, ip, ip, "\n", "insertLineBreak");
-          } else {
-            Adapter.end({});
-            document.execCommand("insertText", false, "\n");
-          }
-          this.modeAPI.setMode("insert");
-          return;
-        }
-        case "open_above": {
-          const el = getEditor();
-          if (isTextareaOrInput(el)) {
-            this._saveUndoState();
-            const pos = el.selectionStart, text = el.value;
-            const ls = lineStartAt(text, pos);
-            spliceInput(el, ls, ls, "\n", "insertLineBreak");
-          } else {
-            Adapter.home({});
-            document.execCommand("insertText", false, "\n");
-            Adapter.up({});
-          }
-          this.modeAPI.setMode("insert");
-          return;
-        }
-        case "append_end_word":
-          this.execMotion("word_end_fwd", 1, false);
-          this._saveUndoState();
-          this.modeAPI.setMode("insert");
-          return;
-        case "insert_register": {
-          const name = result.command?.args?.char || '"';
-          const reg = this.registers[name] || this.registers['"'];
-          const tv = typeof reg === "string" ? reg : reg?.text || "";
-          if (tv) this.insertReplacementText(tv);
-          return;
-        }
-        case "replace_char": {
-          const ch = result.command?.args?.char;
-          if (!ch) return;
-          const times = Math.max(1, result.count || 1);
-          const el = getEditor();
-          if (isTextareaOrInput(el)) {
-            this._saveUndoState();
-            const s = el.selectionStart;
-            spliceInput(
-              el,
-              s,
-              Math.min(s + times, el.value.length),
-              ch.repeat(times),
-              "insertReplacementText",
-            );
-            try {
-              el.setSelectionRange(s, s + times);
-            } catch (_) {}
-          } else {
-            repeat(times, () => Adapter.right({ shift: true }));
-            this.insertReplacementText(ch.repeat(times));
-          }
-          this.setLastChange({
-            type: "command",
-            id: "replace_char",
-            count: times,
-            args: { char: ch },
-          });
-          return;
-        }
-        case "replace_mode": {
-          this._saveUndoState();
-          if (this.modeAPI?.setReplaceMode) this.modeAPI.setReplaceMode(true);
-          this.modeAPI.setMode("insert");
-          return;
-        }
-        case "join_lines": {
-          for (let i = 0; i < count; i++) this.joinOnce(true);
-          this.setLastChange({ type: "command", id: "join_lines", count });
-          return;
-        }
-        case "join_lines_no_space": {
-          for (let i = 0; i < count; i++) this.joinOnce(false);
-          this.setLastChange({ type: "command", id: "join_lines_no_space", count });
-          return;
-        }
-        case "substitute_char": {
-          this._saveUndoState();
-          const el = getEditor();
-          if (isTextareaOrInput(el)) {
-            const s = el.selectionStart;
-            if (s < el.value.length) spliceInput(el, s, s + 1, "", "deleteContentForward");
-          } else {
-            repeat(count, () => Adapter.right({ shift: true }));
-            this.insertReplacementText("");
-          }
-          this.modeAPI.setMode("insert");
-          this.setLastChange({ type: "command", id: "substitute_char", count });
-          return;
-        }
-        case "insert_replace_char": {
-          const ch = result.command?.args?.char;
-          if (!ch) return;
-          const next = this.nav.peekRightCharN(1);
-          if (next != null && !this.nav.isNewline(next)) {
-            this._saveUndoState();
-            Adapter.delete({});
-          }
-          this.insertReplacementText(ch);
-          this.setLastChange({
-            type: "command",
-            id: "insert_replace_char",
-            args: { char: ch },
-            count: 1,
-          });
-          return;
-        }
-        case "substitute_line": {
-          this.selectWholeLines(count);
-          const sel = getEditor();
-          // Empty the lines but keep them (Vim S never joins lines).
-          let keep = "";
-          try {
-            const cur = sel && isTextareaOrInput(sel)
-              ? sel.value.substring(sel.selectionStart, sel.selectionEnd)
-              : ceSelectionText();
-            keep = cur && cur.endsWith("\n") ? "\n" : "";
-          } catch (_) {
-            keep = "";
-          }
-          this._saveUndoState();
-          this.insertReplacementText(keep);
-          try {
-            if (sel && isTextareaOrInput(sel)) {
-              // insertReplacementText leaves the caret after `keep`; pull it
-              // back onto the emptied line.
-              const at = Math.max(0, Math.min(sel.selectionStart - keep.length, sel.value.length));
-              sel.setSelectionRange(at, at);
-            }
-          } catch (_) {}
-          this.modeAPI.setMode("insert");
-          this.setLastChange({ type: "command", id: "substitute_line", count });
-          return;
-        }
-        case "change_to_eol": {
-          Adapter.end({ shift: true });
-          if (count > 1) {
-            repeat(count - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
-          this._lastSelType = "char";
-          this.applyOperator("change", result.register);
-          this.setLastChange({ type: "command", id: "change_to_eol", count });
-          return;
-        }
-        case "delete_to_eol": {
-          Adapter.end({ shift: true });
-          if (count > 1) {
-            repeat(count - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
-          this._lastSelType = "char";
-          this.applyOperator("delete", result.register);
-          this.setLastChange({ type: "command", id: "delete_to_eol", count });
-          return;
-        }
-        case "yank_to_eol": {
-          Adapter.end({ shift: true });
-          if (count > 1) {
-            repeat(count - 1, () => {
-              Adapter.right({ shift: true });
-              Adapter.end({ shift: true });
-            });
-          }
-          this._lastSelType = "char";
-          this.applyOperator("yank", result.register);
-          return;
-        }
-        case "delete_char":
-          this.pushChangePosition();
-          repeat(count, () => Adapter.delete({}));
-          this.setLastChange({ type: "command", id: "delete_char", count });
-          return;
-        case "delete_char_back":
-          this.pushChangePosition();
-          repeat(count, () => Adapter.backspace({}));
-          this.setLastChange({ type: "command", id: "delete_char_back", count });
-          return;
-        case "toggle_case_char": {
-          this.pushChangePosition();
-          this._lastSelType = "char";
-          const el = getEditor();
-          if (isTextareaOrInput(el)) {
-            const p = el.selectionStart;
-            if (p < el.value.length) {
-              const c = el.value[p], l = c.toLowerCase(), u = c.toUpperCase();
-              spliceInput(
-                el,
-                p,
-                p + 1,
-                c === l && c !== u ? u : c === u && c !== l ? l : c,
-                "insertReplacementText",
-              );
-            }
-          } else {
-            repeat(count, () => Adapter.right({ shift: true }));
-            this.applyOperator("toggle_case", result.register);
-            Adapter.left({});
-          }
-          this.setLastChange({ type: "command", id: "toggle_case_char", count });
-          return;
-        }
-
-        case "paste_after":
-          this.pasteFromRegister(result.register, { before: false, times: count });
-          this.setLastChange({
-            type: "command",
-            id: "paste_after",
-            count,
-            register: result.register,
-          });
-          return;
-        case "paste_before":
-          this.pasteFromRegister(result.register, { before: true, times: count });
-          this.setLastChange({
-            type: "command",
-            id: "paste_before",
-            count,
-            register: result.register,
-          });
-          return;
-        case "paste_after_cursor_stay":
-          this.pasteFromRegister(result.register, {
-            before: false,
-            cursorStay: true,
-            times: count,
-          });
-          this.setLastChange({
-            type: "command",
-            id: "paste_after_cursor_stay",
-            count,
-            register: result.register,
-          });
-          return;
-        case "paste_before_cursor_stay":
-          this.pasteFromRegister(result.register, { before: true, cursorStay: true, times: count });
-          this.setLastChange({
-            type: "command",
-            id: "paste_before_cursor_stay",
-            count,
-            register: result.register,
-          });
-          return;
-        case "paste_adjust_indent":
-          this.pasteFromRegister(result.register, {
-            before: false,
-            adjustIndent: true,
-            times: count,
-          });
-          this.setLastChange({
-            type: "command",
-            id: "paste_adjust_indent",
-            count,
-            register: result.register,
-          });
-          return;
-        case "increment":
-          this.incDecNumber(count);
-          this.setLastChange({ type: "command", id: "increment", count });
-          return;
-        case "decrement":
-          this.incDecNumber(-count);
-          this.setLastChange({ type: "command", id: "decrement", count });
-          return;
-        case "undo":
-          for (let i = 0; i < count; i++) this._performUndo();
-          return;
-        case "undo_line":
-          this._performUndo();
-          return;
-        case "redo":
-          for (let i = 0; i < count; i++) this._performRedo();
-          return;
-        case "repeat":
-          this.replayLastChange(result.count || 1);
-          return;
-        case "set_mark": {
-          const ch = result.command?.args?.char;
-          const ci = this.nav.caretIndex();
-          if (!ch || !ci || ci.index < 0) return;
-          this.marks[ch] = { index: ci.index };
-          this._saveMarks();
-          return;
-        }
-        case "jump_mark": {
-          const ch = result.command?.args?.char;
-          const m = ch && this.marks[ch];
-          if (!m) return;
-          this._recordJumpBeforeMove();
-          this.moveToCaretIndex(m.index);
-          return;
-        }
-        case "jump_prev_pos": {
-          if (!this._prevPos?.index == null) return;
-          const cur = this.nav.caretIndex();
-          if (cur?.index === this._prevPos.index) return;
-          this._recordJumpBeforeMove();
-          this.moveToCaretIndex(this._prevPos.index);
-          return;
-        }
-        case "jump_older": {
-          if (!this._jumpList?.length || this._jumpIdx <= 0) return;
-          this._jumpIdx--;
-          this.jumpToPosition(this._jumpList[this._jumpIdx]);
-          return;
-        }
-        case "jump_newer": {
-          if (!this._jumpList?.length || this._jumpIdx >= this._jumpList.length - 1) return;
-          this._jumpIdx++;
-          this.jumpToPosition(this._jumpList[this._jumpIdx]);
-          return;
-        }
-        case "change_prev": {
-          if (!this._changeList?.length || this._changeIdx <= 0) return;
-          this._recordJumpBeforeMove();
-          this._changeIdx--;
-          this.jumpToPosition(this._changeList[this._changeIdx]);
-          return;
-        }
-        case "change_next": {
-          if (!this._changeList?.length || this._changeIdx >= this._changeList.length - 1) return;
-          this._recordJumpBeforeMove();
-          this._changeIdx++;
-          this.jumpToPosition(this._changeList[this._changeIdx]);
-          return;
-        }
-        case "jump_last_change": {
-          if (!this._changeList?.length) return;
-          this._recordJumpBeforeMove();
-          this.jumpToPosition(this._changeList[this._changeList.length - 1]);
-          return;
-        }
-        case "jump_last_edit_pos": {
-          if (!this._changeList?.length) return;
-          this._recordJumpBeforeMove();
-          this.jumpToPosition(this._changeList[this._changeList.length - 1]);
-          return;
-        }
-        case "jump_last_exit": {
-          if (!this._lastExitPos) {
-            try {
-              const k = "vim_last_exit:" + (location?.pathname || "");
-              const r = window.localStorage?.getItem(k);
-              if (r) this._lastExitPos = JSON.parse(r);
-            } catch (_) {}
-          }
-          if (!this._lastExitPos || typeof this._lastExitPos.index !== "number") return;
-          this._recordJumpBeforeMove();
-          this.jumpToPosition(this._lastExitPos);
-          return;
-        }
-        case "record_last_exit":
-          this._recordLastExit();
-          return;
-        case "jump_list": {
-          this._showJumpList();
-          return;
-        }
-        case "change_list": {
-          this._showChangeList();
-          return;
-        }
-        case "search_forward":
-        case "search_backward": {
-          const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
-          window.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key: "f",
-              code: "KeyF",
-              bubbles: true,
-              ctrlKey: !isMac,
-              metaKey: isMac,
-            }),
-          );
-          return;
-        }
-        case "visual_mode": {
-          const cm = this.modeAPI.getMode();
-          if (cm === "visual") {
-            collapseDocSelectionToEnd();
-            this.modeAPI.setMode("normal");
-          } else this.modeAPI.setMode("visual");
-          return;
-        }
-        case "visual_line_mode": {
-          const cm = this.modeAPI.getMode();
-          if (cm === "visualLine") {
-            collapseDocSelectionToEnd();
-            this.modeAPI.setMode("normal");
-            this.vlDisp = null;
-          } else {
-            this.modeAPI.setMode("visualLine");
-            Adapter.home({});
-            Adapter.end({ shift: true });
-            this.vlDisp = 0;
-          }
-          return;
-        }
-        case "visual_other_end": {
-          const sel = window.getSelection();
-          if (sel?.rangeCount) {
-            try {
-              const aN = sel.anchorNode,
-                aO = sel.anchorOffset,
-                fN = sel.focusNode,
-                fO = sel.focusOffset;
-              if (aN && fN) sel.setBaseAndExtent(fN, fO, aN, aO);
-            } catch (_) {}
-          }
-          return;
-        }
-        case "visual_yank": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("yank", result.register);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "visual_delete": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("delete", result.register);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "visual_change": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("change", result.register);
-          return;
-        }
-        case "visual_indent": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("indent", result.register);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "visual_dedent": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("dedent", result.register);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "visual_toggle_case": {
-          const cm = this.modeAPI.getMode();
-          this._lastSelType = cm === "visualLine" ? "line" : "char";
-          this.applyOperator("toggle_case", result.register);
-          this.modeAPI.setMode(cm);
-          return;
-        }
-        case "visual_lowercase": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("lowercase", result.register);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "visual_uppercase": {
-          this._lastSelType = this.modeAPI.getMode() === "visualLine" ? "line" : "char";
-          this.applyOperator("uppercase", result.register);
-          this.modeAPI.setMode("normal");
-          return;
-        }
-        case "start_macro_recording": {
-          const ch = result.command?.args?.char;
-          if (!ch) return;
-          this.macroRecording = ch;
-          this.macroKeys = [];
-          return;
-        }
-        case "stop_macro_recording": {
-          if (this.macroRecording) {
-            this.macros = this.macros || {};
-            this.macros[this.macroRecording] = this.macroKeys.slice();
-            this.macroRecording = null;
-            this.macroKeys = [];
-          }
-          return;
-        }
-        case "play_macro": {
-          const ch = result.command?.args?.char;
-          if (!ch) return;
-          const macro = this.macros?.[ch];
-          if (!macro || !macro.length) return;
-          for (let i = 0; i < count; i++) {
-            for (const key of macro) {
-              this.modeAPI.feedKey(key);
-            }
-          }
-          return;
-        }
-        case "fold_create": {
-          // Fold creation is handled by the editor (textarea/input don't support folds natively)
-          // For contenteditable, we could implement basic folding
-          return;
-        }
-        case "fold_open": {
-          // Fold operations not supported in basic editors
-          return;
-        }
-        case "fold_close": {
-          return;
-        }
-        case "fold_toggle": {
-          return;
-        }
-        case "fold_open_all": {
-          return;
-        }
-        case "fold_close_all": {
-          return;
-        }
-        case "fold_delete": {
-          return;
-        }
-        case "fold_delete_recursive": {
-          return;
-        }
-        case "goto_mark_line": {
-          const ch = result.command?.args?.char;
-          const m = ch && this.marks[ch];
-          if (!m || typeof m.index !== "number") return;
-          this._recordJumpBeforeMove();
-          this.moveToCaretIndex(m.index);
-          // Move to first non-blank of the line
-          Adapter.home({});
-          const d = this.nav.firstNonBlankForwardDelta();
-          if (d > 0) this.nav.moveRightBy(d, false);
-          return;
-        }
-        case "goto_prev_context": {
-          if (!this._prevPos || typeof this._prevPos.index !== "number") return;
-          const cur = this.nav.caretIndex();
-          if (cur?.index === this._prevPos.index) return;
-          this._recordJumpBeforeMove();
-          this.moveToCaretIndex(this._prevPos.index);
-          return;
-        }
-        case "substitute": {
-          // Substitute command (:s) - opens command line for substitution
-          // For now, just trigger the search/replace UI if available
-          return;
-        }
-        case "exit_mode":
-        case "exit_mode_normal":
-        case "exit_mode_ctrl_c":
-        case "exit_visual":
-        case "exit_visual_ctrl_c": {
-          collapseDocSelectionToEnd();
-          this.modeAPI.setMode("normal");
-          this.vlDisp = null;
-          this._recordLastExit();
-          return;
-        }
-        case "exit_mode_ctrl_bracket": {
-          // C-[ is Esc in every mode. Exiting insert still parks left.
-          if (this.modeAPI.getMode() === "insert") {
-            this._parkCaretAfterInsert();
-          } else {
-            collapseDocSelectionToEnd();
-          }
-          this.modeAPI.setMode("normal");
-          this.vlDisp = null;
-          this._recordLastExit();
-          return;
-        }
-        case "exit_insert":
-        case "exit_insert_ctrl_c": {
-          this._parkCaretAfterInsert();
-          this.modeAPI.setMode("normal");
-          this.vlDisp = null;
-          this._recordLastExit();
-          return;
-        }
-        default:
-          if (id?.startsWith?.("exit_")) {
-            collapseDocSelectionToEnd();
-            this.modeAPI.setMode("normal");
-            this.vlDisp = null;
-          }
-          return;
-      }
+          if (!el || !(isTextField(el) || el.isContentEditable)) return null;
+          let s = surfaces.get(el);
+          if (!s) surfaces.set(el, s = isTextField(el) ? new InputSurface(el) : new RichSurface(el));
+          return s;
+        },
+        message: (text, isError) => modeAPI.showMessage?.(text, isError),
+      }));
     }
 
-    visualLineDown(count) {
-      for (let i = 0; i < count; i++) {
-        if (this.vlDisp === 0) {
-          Adapter.home({});
-          Adapter.down({ shift: true });
-          Adapter.end({ shift: true });
-        } else Adapter.down({ shift: true });
-        this.vlDisp = (this.vlDisp || 0) + 1;
-      }
+    // Where to draw the block caret in rich text.
+    caretPoint() {
+      const s = this.host.surface();
+      if (!(s instanceof RichSurface)) return null;
+      return s.pointAt(this.caret() ?? s.read().pos);
     }
 
-    visualLineUp(count) {
-      for (let i = 0; i < count; i++) {
-        if (this.vlDisp === 0) {
-          Adapter.end({});
-          Adapter.up({ shift: true });
-          Adapter.home({ shift: true });
-        } else {
-          Adapter.up({ shift: true });
-          if (this.vlDisp === 1) Adapter.end({ shift: true });
-        }
-        this.vlDisp = (this.vlDisp || 0) - 1;
-      }
-    }
-
-    pasteFromRegister(register, opts = {}) {
-      const name = register && typeof register === "string" ? register : '"';
-      const reg = this.registers[name] || this.registers['"'];
-      const textVal = typeof reg === "string" ? reg : reg?.text || "";
-      const kind = reg?.type || "char";
-      if (!textVal) return;
-      const el = getEditor();
-      if (!el) return;
-      const { before = false, cursorStay = false, adjustIndent = false, times = 1 } = opts;
-
-      if (isTextareaOrInput(el)) {
-        this._saveUndoState();
-        const pos = el.selectionStart, text = el.value;
-        if (kind === "line") {
-          let unit = textVal;
-          if (!unit.endsWith("\n")) unit += "\n";
-          if (adjustIndent) unit = this.indentBlock(unit, this.computeCurrentLineIndent());
-          const r = times > 1 ? unit.repeat(times) : unit;
-          if (before) {
-            const ls = lineStartAt(text, pos);
-            spliceInput(el, ls, ls, r, "insertFromPaste");
-            try {
-              el.setSelectionRange(ls, ls);
-            } catch (_) {}
-            this._parkOnFirstNonBlank();
-          } else if (text.length === 0) {
-            spliceInput(el, 0, 0, r, "insertFromPaste");
-            try {
-              el.setSelectionRange(0, 0);
-            } catch (_) {}
-            this._parkOnFirstNonBlank();
-          } else {
-            // Paste below the current line: insert after its own break.
-            // (Inserting "\n"+r at the break itself duplicated the newline
-            // and left a blank line behind.)
-            const le = text.indexOf("\n", pos);
-            let at, str;
-            if (le === -1) {
-              str = "\n" + r.replace(/\n$/, "");
-              at = text.length;
-            } else {
-              str = r;
-              at = le + 1;
-            }
-            spliceInput(el, at, at, str, "insertFromPaste");
-            try {
-              const first = at + (str.startsWith("\n") ? 1 : 0);
-              el.setSelectionRange(first, first);
-            } catch (_) {}
-            this._parkOnFirstNonBlank();
-          }
-        } else {
-          const p = times > 1 ? textVal.repeat(times) : textVal;
-          if (before) {
-            spliceInput(el, pos, pos, p, "insertFromPaste");
-            try {
-              el.setSelectionRange(pos, pos + p.length);
-            } catch (_) {}
-          } else {
-            const after = el.selectionEnd;
-            spliceInput(el, after, after, p, "insertFromPaste");
-          }
-        }
-      } else if (isContentEditable(el)) {
-        if (kind === "line") {
-          let unit = textVal;
-          if (!unit.endsWith("\n")) unit += "\n";
-          const r = times > 1 ? unit.repeat(times) : unit;
-          if (before) {
-            Adapter.home({});
-            document.execCommand("insertText", false, r);
-          } // Paste below: split the line first, then drop the text in without
-          // its trailing break (inserting "\n"+r after line-end duplicated
-          // the newline and left a blank line behind).
-          else {
-            Adapter.end({});
-            document.execCommand("insertText", false, "\n" + r.replace(/\n$/, ""));
-          }
-        } else {
-          const p = times > 1 ? textVal.repeat(times) : textVal;
-          if (before) document.execCommand("insertText", false, p);
-          else {
-            Adapter.right({});
-            document.execCommand("insertText", false, p);
-          }
-        }
-      }
-    }
-
-    incDecNumber(delta) {
-      const el = getEditor();
-      if (!el || !isTextareaOrInput(el)) return;
-      const pos = el.selectionStart, text = el.value;
-      let ld = 0;
-      while (ld < pos && /\d/.test(text[pos - ld - 1])) ld++;
-      let rd = 0;
-      while (pos + rd < text.length && /\d/.test(text[pos + rd])) rd++;
-      if (ld + rd === 0) return;
-      const hm = pos - ld - 1 >= 0 && text[pos - ld - 1] === "-";
-      const start = pos - ld - (hm ? 1 : 0), end = pos + rd;
-      const ns = text.substring(start, end);
-      if (!/^-?\d+$/.test(ns)) return;
-      const cv = parseInt(ns, 10);
-      if (Number.isNaN(cv)) return;
-      const nv = cv + delta, w = ns.replace("-", "").length;
-      const out = (nv < 0 ? "-" : "") + Math.abs(nv).toString().padStart(w, "0");
-      spliceInput(el, start, end, out, "insertReplacementText");
-    }
-
-    insertReplacementText(replacement) {
-      const el = getEditor();
-      if (!el) return;
-      this.pushChangePosition();
-      if (isTextareaOrInput(el)) {
-        const s = el.selectionStart, e = el.selectionEnd;
-        spliceInput(el, s, e, replacement, "insertReplacementText");
-      } else if (isContentEditable(el)) {
-        if (!fireBeforeInput(el, "insertReplacementText", replacement)) return;
-        if (!el.contains(document.activeElement)) el.focus();
+    // "+p and "*p paste straight from the system clipboard, which only the browser may read.
+    put(r, before, opts) {
+      if (r.register === "+" || r.register === "*") {
+        const at = before || this.T.eol(this.p) ? this.p : this.T.next(this.p);
+        const old = this.T.t;
+        this.s.select(at, at);
         let done = false;
         try {
-          done = document.execCommand("insertText", false, replacement);
-        } catch (_) {
-          done = false;
-        }
-        if (!done && replacement === "") ceDeleteSelection("deleteContentBackward");
-        else if (!done) {
-          if (isNotionEditor(el)) return;
-          // Manual fallback: replace selection, then notify pipelines.
-          try {
-            const sel = window.getSelection();
-            if (sel && sel.rangeCount > 0) {
-              const range = sel.getRangeAt(0);
-              range.deleteContents();
-              const node = document.createTextNode(replacement);
-              range.insertNode(node);
-              range.setStartAfter(node);
-              range.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(range);
-              fireInputEvents(el, "insertText", replacement);
-            }
-          } catch (_) {}
+          done = document.execCommand("paste");
+        } catch (_) {}
+        const now = this.s.read();
+        if (done && now.text !== old) {
+          this.T = new globalThis.VimText(now.text);
+          this.group = { before: old, pos: this.p };
+          this.commit(this.T.prev(now.pos));
+          return true;
         }
       }
+      return super.put(r, before, opts);
     }
 
-    joinOnce(withSpace) {
-      const el = getEditor();
-      if (!el || !isTextareaOrInput(el)) return;
-      const pos = el.selectionStart, text = el.value;
-      const le = text.indexOf("\n", pos);
-      if (le === -1 || le + 1 >= text.length) return;
-      let wsc = 0;
-      while (le + 1 + wsc < text.length && /\s/.test(text[le + 1 + wsc])) wsc++;
-      this._saveUndoState();
-      spliceInput(el, le, le + 1 + wsc, " ", "insertReplacementText");
-    }
+    // ---- command line (":", "/", "?") ----
 
-    computeCurrentLineIndent() {
-      const el = getEditor();
-      if (!el || !isTextareaOrInput(el)) return "";
-      const text = el.value, ls = lineStartAt(text, el.selectionStart);
-      let indent = "";
-      for (let i = ls; i < text.length && (text[i] === " " || text[i] === "\t"); i++) {
-        indent += text[i];
+    get _lastSearch() {
+      return this.search;
+    }
+    _searchFindAndMove(pattern, direction, _count, _op) {
+      const ignore = this._searchIgnoreCaseOverride;
+      if (!this.searchFor(pattern, direction === "forward", ignore)) {
+        this.host.message("Pattern not found: " + pattern, true);
       }
-      return indent;
     }
-
-    reflowString(text) {
-      return text
-        ? text.split(/\n{2,}/).map((p) => p.replace(/[\t \r\n]+/g, " ").trim()).join("\n\n")
-        : "";
+    searchOperatorPending(operator, pattern, direction, count, register, ignore) {
+      if (!this.begin()) return;
+      this.search = {
+        pattern,
+        forward: direction === "forward",
+        re: this.compile(pattern, ignore ?? undefined),
+      };
+      this.exec({
+        kind: "operator_motion",
+        operator,
+        motion: { id: "search_next", args: {} },
+        count: count || 1,
+        register,
+      });
     }
-    indentBlock(text, indent) {
-      return !indent
-        ? text
-        : text.split(/\r?\n/).map((line) => line ? indent + line.replace(/^[\t ]+/, "") : line)
-          .join("\n");
+    clearSearchHighlight() {}
+    exShowRegisters() {
+      const text = Object.entries(this.registers)
+        .map(([k, r]) => `"${k} ${r.text.slice(0, 40).replace(/\n/g, "^J")}`).join("   ");
+      this.host.message(text || "No registers");
     }
-
-    _showJumpList() {
-      const el = getEditor();
-      if (!el) return;
-      const lines = this._jumpList.map((j, i) => {
-        const marker = i === this._jumpIdx ? ">" : " ";
-        const text = this._getTextAtIndex(j.index, 50);
-        return `${marker} ${i + 1}: ${text}`;
-      }).join("\n");
-      this.modeAPI.showMessage?.("Jump List:\n" + (lines || "(empty)"), 3000);
+    exShowMarks() {
+      if (!this.begin()) return;
+      const text = Object.entries(this.st.marks)
+        .map(([k, p]) => `${k}: line ${this.T.lineNo(p) + 1}`).join("   ");
+      this.host.message(text || "No marks");
     }
-
-    _showChangeList() {
-      const el = getEditor();
-      if (!el) return;
-      const lines = this._changeList.map((c, i) => {
-        const marker = i === this._changeIdx ? ">" : " ";
-        const text = this._getTextAtIndex(c.index, 50);
-        return `${marker} ${i + 1}: ${text}`;
-      }).join("\n");
-      this.modeAPI.showMessage?.("Change List:\n" + (lines || "(empty)"), 3000);
+    exShowJumps() {
+      if (!this.begin()) return;
+      const text = this.st.jumps.map((p) => `line ${this.T.lineNo(p) + 1}`).join("   ");
+      this.host.message(text || "No jumps");
     }
-
-    _getTextAtIndex(index, maxLen) {
-      try {
-        const el = getEditor();
-        if (!el) return "";
-        if (isTextareaOrInput(el)) {
-          const text = el.value || "";
-          if (index >= text.length) return "";
-          const lineStart = text.lastIndexOf("\n", index) + 1;
-          let lineEnd = text.indexOf("\n", index);
-          if (lineEnd === -1) lineEnd = text.length;
-          return text.substring(lineStart, Math.min(lineEnd, lineStart + maxLen));
-        }
-        const tp = this.nav.textAndPos();
-        if (!tp) return "";
-        const { text } = tp;
-        if (index >= text.length) return "";
-        const lineStart = text.lastIndexOf("\n", index) + 1;
-        let lineEnd = text.indexOf("\n", index);
-        if (lineEnd === -1) lineEnd = text.length;
-        return text.substring(lineStart, Math.min(lineEnd, lineStart + maxLen));
-      } catch (_) {
-        return "";
-      }
+    exGlobalDelete(pattern) {
+      this.exRewrite((lines) => {
+        const re = new RegExp(this.compile(pattern).source, "u");
+        return lines.filter((l) => !re.test(l));
+      });
+    }
+    exSort(args) {
+      const flags = String(args || "");
+      this.exRewrite((lines) => {
+        const num = (l) => parseFloat(/-?\d+(\.\d+)?/.exec(l)?.[0] ?? "-Infinity");
+        let out = [...lines].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+        if (/n/.test(flags)) out = [...lines].sort((a, b) => num(a) - num(b) || 0);
+        if (/i/.test(flags)) out = [...lines].sort((a, b) => a.localeCompare(b));
+        if (/u/.test(flags)) out = [...new Set(out)];
+        return /!/.test(flags) ? out.reverse() : out;
+      });
+    }
+    exRewrite(f) {
+      if (!this.begin()) return;
+      const before = this.T.t.split("\n");
+      const after = f(before);
+      if (after.join("\n") === this.T.t) return this.host.message("No change");
+      this.undoPos = this.p;
+      this.edit(0, this.T.n, after.join("\n"));
+      this.commit(this.T.bol(Math.min(this.p, this.T.n)));
+      const d = after.length - before.length;
+      this.host.message(d ? `${-d} fewer line${d === -1 ? "" : "s"}` : "Sorted");
+    }
+    exSetOption() {
+      this.host.message("Options aren't used in text fields", true);
     }
   }
 
-  window.createVimExecutor = function (modeAPI, settingsAPI) {
-    return new MotionExecutor(modeAPI, settingsAPI);
-  };
-  // Framework-safe input writes, reused by the overlay write-back path.
+  window.createVimExecutor = (modeAPI) => new Executor(modeAPI);
+  // Reused by the overlay when it writes text back.
   window.__everythingVimInput = { commitInputValue, spliceInput, fireInputEvents, fireBeforeInput };
+  globalThis.__everythingVimSurfaces = { InputSurface, RichSurface };
 })();

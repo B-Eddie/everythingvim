@@ -1,0 +1,89 @@
+// Shared helpers for the real-browser tests. The extension is copied to a temp directory without
+// tests or node_modules, so what is loaded matches what ships.
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import puppeteer from "puppeteer";
+
+export const here = path.dirname(fileURLToPath(import.meta.url));
+export const root = path.resolve(here, "../..");
+const shipped = ["background_scripts", "content_scripts", "icons", "lib", "pages", "resources"];
+
+export function buildExtension() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "vim-ext-"));
+  for (const d of shipped) cpSync(path.join(root, d), path.join(dir, d), { recursive: true });
+  writeFileSync(path.join(dir, "manifest.json"), readFileSync(path.join(root, "manifest.json")));
+  return dir;
+}
+
+export async function launch(options = {}) {
+  const ext = buildExtension();
+  const browser = await puppeteer.launch({
+    headless: true,
+    pipe: true,
+    enableExtensions: [ext],
+    defaultViewport: { width: 1280, height: 800 },
+    ...options,
+  });
+  browser.once("disconnected", () => rmSync(ext, { recursive: true, force: true }));
+  return browser;
+}
+
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+export function serve(pages, dir = here) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
+      if (pages[p] != null) {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        return res.end(pages[p]);
+      }
+      try {
+        const file = path.join(dir, path.normalize(p));
+        const body = readFileSync(file);
+        res.writeHead(200, {
+          "content-type": types[path.extname(file)] || "application/octet-stream",
+        });
+        res.end(body);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+    }).listen(0, "127.0.0.1", () => {
+      resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() });
+    });
+  });
+}
+
+export async function openPage(browser, url) {
+  const page = await browser.newPage();
+  await page.emulateFocusedPage(true);
+  await page.goto(url);
+  await page.waitForFunction(
+    () => document.documentElement.dataset.everythingvimEditReady === "true",
+    { timeout: 15000 },
+  );
+  return page;
+}
+
+// "ciwfoo<Esc>" -> ["c","i","w","f","o","o","<Esc>"]
+export const tokens = (keys) => keys.match(/<(?:Esc|CR|BS|Tab|Del|C-.|[A-Z][a-z]+)>|[^]/gu) || [];
+
+const named = { Esc: "Escape", CR: "Enter", BS: "Backspace", Tab: "Tab", Space: " " };
+export async function type(page, keys) {
+  for (const t of tokens(keys)) {
+    const m = /^<(.+)>$/s.exec(t);
+    if (!m) {
+      await page.keyboard.press(t === "\n" ? "Enter" : t);
+      continue;
+    }
+    const chord = /^C-(.)$/.exec(m[1]);
+    if (chord) {
+      await page.keyboard.down("Control");
+      await page.keyboard.press(chord[1]);
+      await page.keyboard.up("Control");
+    } else await page.keyboard.press(named[m[1]] || m[1]);
+  }
+}

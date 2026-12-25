@@ -1,0 +1,33 @@
+{
+  "name": "e2e-fixtures",
+  "private": true,
+  "type": "module",
+  "description": "Real-browser tests: loads the extension into Chrome and drives real editor libraries.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "@ckeditor/ckeditor5-build-classic": "^41.4.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@lexical/history": "^0.54.0",
+    "@lexical/rich-text": "^0.54.0",
+    "@tiptap/core": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "ace-builds": "^1.45.2",
+    "codemirror": "^6.0.2",
+    "codemirror5": "npm:codemirror@^5.65.21",
+    "draft-js": "^0.11.7",
+    "esbuild": "^0.28.2",
+    "lexical": "^0.54.0",
+    "monaco-editor": "^0.58.0",
+    "puppeteer": "^25.3.0",
+    "quill": "^2.0.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "slate": "^0.148.3",
+    "slate-history": "^0.148.1",
+    "slate-react": "^0.148.2",
+    "tinymce": "^8.12.0",
+    "vue": "^3.5.48"
+  }
+}

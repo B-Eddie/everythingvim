@@ -68,6 +68,7 @@
         "content_scripts/hud.js",
         "content_scripts/mode_normal.js",
         "content_scripts/vim_edit/vim_parser.js",
+        "content_scripts/vim_edit/vim_core.js",
         "content_scripts/vim_edit/vim_executor.js",
         "content_scripts/vim_edit/vim_docs_browser_api.js",
         "content_scripts/vim_edit/vim_docs_executor.js",

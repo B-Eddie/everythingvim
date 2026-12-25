@@ -419,6 +419,16 @@
       baseCmd === abbr || baseCmd === full ||
       (full.indexOf(baseCmd) === 0 && baseCmd.length >= abbr.length);
 
+    if (!isGoogleDocs() && /^(w|wq|x|q|wa|qa|wqa|xa)$/.test(baseCmd)) {
+      if (overlayIsOpen()) {
+        if (baseCmd[0] !== "q") closeOverlay(true);
+        else if (bang || overlayArea.value === overlayInitialText) closeOverlay(false);
+        else docsShowMessage("E37: No write since last change (add ! to override)", true);
+      } else if (baseCmd === "w" || baseCmd === "wa") {
+        docsShowMessage("Nothing to write: this text lives in the page", false);
+      } else currentEditor?.blur();
+      return;
+    }
     if (
       isBase("w", "write") || isBase("wq", "wq") || baseCmd === "x" ||
       isBase("exi", "exit") || isBase("wa", "wall")
@@ -1303,11 +1313,38 @@
     );
   }
 
+  const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+  // Shift with these extends the browser's own selection.
+  const NAVIGATION_KEYS = new Set([
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    "Home",
+    "End",
+  ]);
+  // In text fields these act as Vim motions outside insert mode.
+  const NAVIGATION_TOKENS = {
+    "<Left>": "h",
+    "<Right>": "l",
+    "<Up>": "k",
+    "<Down>": "j",
+    "<Home>": "0",
+    "<End>": "$",
+    "<Del>": "x",
+  };
+
   function eventToToken(e) {
     if (!e) return null;
-    // Preserve Alt/AltGraph and Command shortcuts.
-    if (e.altKey || e.metaKey || e.getModifierState?.("AltGraph")) return null;
     const key = typeof e.key === "string" ? e.key : "";
+    // Many layouts type "[", "{", or "@" with AltGr (or Option on a Mac). Those are characters, not
+    // shortcuts, so outside insert mode they are commands. Other Alt and Command chords are left alone.
+    const altGraph = !!e.getModifierState?.("AltGraph");
+    if (altGraph || (e.altKey && IS_MAC && !e.ctrlKey && !e.metaKey)) {
+      return key.length === 1 && (mode !== "insert" || replaceMode) ? key : null;
+    }
+    if (e.altKey || e.metaKey) return null;
+    if (e.shiftKey && NAVIGATION_KEYS.has(key)) return null;
     if (
       e.ctrlKey &&
       !e.shiftKey &&
@@ -1617,7 +1654,7 @@
 
   // Viewport coords of the caret in a textarea/input, plus the width of
   // the character under it. Null when not measurable.
-  function textareaCaretGeom(el, pos) {
+  function textareaCaretGeom(el, pos, unclipped) {
     try {
       ensureMirror();
       if (!mirrorEl) return null;
@@ -1722,6 +1759,7 @@
         top = contentTop + (mr.top - origin.top) - (el.scrollTop || 0);
       }
       // Caret scrolled out of the field's visible area: nothing to draw.
+      if (unclipped) return { left, top, height: h, width: Math.max(2, charWidth) };
       if (
         top + h <= er.top + borderTop || top >= er.top + borderTop + el.clientHeight ||
         left + 1 < er.left + borderLeft || left >= er.left + borderLeft + el.clientWidth
@@ -1741,46 +1779,43 @@
 
   function ceCaretGeom() {
     try {
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return null;
-      const r = sel.getRangeAt(0).cloneRange();
-      r.setStart(sel.focusNode, sel.focusOffset);
-      r.collapse(true);
-      let rects = null;
-      try {
-        rects = r.getClientRects();
-      } catch (_) {
-        return null;
+      let point = executor?.caretPoint();
+      if (!point) {
+        const sel = window.getSelection();
+        if (!sel?.rangeCount) return null;
+        point = { node: sel.focusNode, offset: sel.focusOffset };
       }
-      const rc = rects && rects[0];
-      if (!rc || (rc.width === 0 && rc.height === 0)) return null;
-
-      let h = rc.height;
-      let anchor = r.startContainer;
-      try {
-        // Find the nearest element ancestor for styling
-        if (anchor && anchor.nodeType !== 1) anchor = anchor.parentNode;
-        if (anchor && anchor.nodeType === 1) {
-          const cs = getComputedStyle(anchor);
-          if (!h || h < 2) {
-            const fs = parseFloat(cs.fontSize);
-            const lh = parseFloat(cs.lineHeight);
-            h = Number.isFinite(lh) && lh > 0
-              ? lh
-              : (Number.isFinite(fs) && fs > 0 ? fs * 1.2 : 16);
-          }
-          // Measure character width at the actual caret position
-          let w = measureCharWidth(anchor, " ");
-          // If we have a text node, try to measure the actual character
-          if (r.startContainer.nodeType === 3) {
-            const text = r.startContainer.textContent || "";
-            const ch = text[r.startOffset] || text[r.startOffset - 1] || " ";
-            w = measureCharWidth(anchor, ch);
-          }
-          return { left: rc.left, top: rc.top, height: h, width: Math.max(2, w || 8) };
+      const { node, offset } = point;
+      const element = node.nodeType === 1 ? node : node.parentElement;
+      const cs = getComputedStyle(element);
+      const fontSize = parseFloat(cs.fontSize) || 16;
+      const range = document.createRange();
+      range.setStart(node, offset);
+      if (node.nodeType === 3 && offset < node.length) {
+        const code = node.nodeValue.codePointAt(offset);
+        range.setEnd(node, offset + (code > 0xffff ? 2 : 1));
+        const rects = range.getClientRects();
+        const box = rects[rects.length - 1];
+        if (box?.height) {
+          return { left: box.left, top: box.top, height: box.height, width: Math.max(2, box.width) };
         }
-      } catch (_) {}
-      return { left: rc.left, top: rc.top, height: h || 16, width: 8 };
+        range.collapse(true);
+      }
+      // At the end of a line there is no character to measure, and an empty line has no box at all.
+      const rects = range.getClientRects();
+      const box = rects[rects.length - 1];
+      const width = measureCharWidth(element, " ") || fontSize / 2;
+      if (box?.height) return { left: box.left, top: box.top, height: box.height, width };
+      const child = node.nodeType === 1 ? node.childNodes[offset] : null;
+      const outer = (child?.nodeType === 1 && child.getBoundingClientRect().height ? child : element)
+        .getBoundingClientRect();
+      const own = child?.nodeType === 1 && child.getBoundingClientRect().height;
+      return {
+        left: outer.left + (own ? 0 : parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth)),
+        top: outer.top + (own ? 0 : parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth)),
+        height: parseFloat(cs.lineHeight) || fontSize * 1.2,
+        width,
+      };
     } catch (_) {
       return null;
     }
@@ -1882,8 +1917,8 @@
       let geom = null;
       try {
         if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-          const pos = Math.min(el.selectionStart || 0, (el.value || "").length);
-          geom = textareaCaretGeom(el, pos);
+          const pos = executor?.caret() ?? (el.selectionStart || 0);
+          geom = textareaCaretGeom(el, Math.min(pos, el.value.length));
         } else if (el.isContentEditable) {
           geom = ceCaretGeom();
         }
@@ -2593,6 +2628,7 @@
         indicatorEl.style.display = "none";
         return;
       }
+      if (!isGoogleDocs() && paintDocsBarWithCmdlineAndMessage(currentState())) return;
       if (prefs.position === "hidden") {
         indicatorEl.style.display = "none";
         return;
@@ -2714,7 +2750,7 @@
     // Keep the caret visible in growing/scroll-snapping fields (Google AI
     // Mode style). Element-local scroll only; never touches page scroll.
     try {
-      ensureCaretVisible();
+      if (!/^scroll_(?!half)/.test(result.motion?.id || "")) ensureCaretVisible();
     } catch (_) {}
     // Blink when idle, solid while moving: only caret-moving actions
     // hold the caret solid; everything else leaves the blink alone.
@@ -2748,44 +2784,34 @@
       } catch (_) {}
       if (focused && focused !== el) return;
       if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        if (el.scrollHeight <= el.clientHeight + 1) return;
-        let lh = 0;
-        try {
-          const cs = getComputedStyle(el);
-          const v = parseFloat(cs.lineHeight);
-          if (Number.isFinite(v) && v > 0) lh = v;
-          else {
-            const fs = parseFloat(cs.fontSize);
-            if (Number.isFinite(fs) && fs > 0) lh = fs * 1.2;
-          }
-        } catch (_) {}
-        if (!lh) return;
-        const text = el.value || "";
-        const pos = Math.max(0, Math.min(el.selectionStart || 0, text.length));
-        const lineNo = (text.slice(0, pos).match(/\n/g) || []).length;
-        const top = lineNo * lh;
-        if (top < el.scrollTop) el.scrollTop = top;
-        else if (top + lh > el.scrollTop + el.clientHeight) {
-          el.scrollTop = top + lh - el.clientHeight;
-        }
+        if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+        const geom = textareaCaretGeom(el, executor?.caret() ?? (el.selectionStart || 0), true);
+        if (!geom) return;
+        const box = el.getBoundingClientRect();
+        const top = box.top + el.clientTop, left = box.left + el.clientLeft;
+        const below = geom.top + geom.height - (top + el.clientHeight);
+        const right = geom.left + geom.width - (left + el.clientWidth);
+        if (geom.top < top) el.scrollTop -= top - geom.top;
+        else if (below > 0) el.scrollTop += below;
+        if (geom.left < left) el.scrollLeft -= left - geom.left;
+        else if (right > 0) el.scrollLeft += right;
       } else if (el.isContentEditable) {
-        const sel = window.getSelection();
-        if (!sel || !sel.rangeCount) return;
-        let r = null;
-        try {
-          r = sel.getRangeAt(0).getBoundingClientRect();
-        } catch (_) {
-          return;
+        const caret = ceCaretGeom();
+        if (!caret) return;
+        // Nudge every scrolling ancestor, down to the page itself.
+        for (let node = el; node; node = node.parentElement) {
+          const page = node === document.scrollingElement || node === document.documentElement;
+          if (!page && !/auto|scroll/.test(getComputedStyle(node).overflowY)) continue;
+          const box = page
+            ? { top: 0, bottom: window.innerHeight }
+            : node.getBoundingClientRect();
+          const by = caret.top < box.top
+            ? caret.top - box.top - 4
+            : Math.max(0, caret.top + caret.height - box.bottom + 4);
+          if (!by) continue;
+          node.scrollTop += by;
+          caret.top -= by;
         }
-        let er = null;
-        try {
-          er = el.getBoundingClientRect();
-        } catch (_) {
-          return;
-        }
-        if (!r || !er || (r.width === 0 && r.height === 0)) return;
-        if (r.bottom > er.bottom) el.scrollTop += r.bottom - er.bottom + 4;
-        else if (r.top < er.top) el.scrollTop -= er.top - r.top + 4;
       }
     } catch (_) {}
   }
@@ -2882,12 +2908,14 @@
   }
 
   function feedConfiguredToken(token) {
-    // Record macro keys if recording
-    try {
-      if (executor && executor.macroRecording && executor.macroKeys) {
-        executor.macroKeys.push(token);
+    if (executor?.macroRecording && !isGoogleDocs()) {
+      if (token === "q" && mode !== "insert" && !parser.hasPending()) {
+        runExec({ kind: "command", command: { id: "stop_macro_recording" } });
+        docsShowMessage("");
+        return true;
       }
-    } catch (_) {}
+      executor.macroKeys.push(token);
+    }
 
     const result = parser.feed(token);
     if (!result) return true;
@@ -3002,20 +3030,16 @@
       if (overlayIsOpen()) {
         if (overlayTrap(e)) return;
         currentEditor = overlayArea;
-        if (isEscapeEvent(e)) {
+        const idle = mode === "normal" && !docsCmdline && !parser.hasPending();
+        const ovToken = eventToToken(e);
+        if (idle && (isEscapeEvent(e) || ovToken === "<C-[>")) {
           suppress(e);
           closeOverlay(true);
           return;
         }
-        const ovToken = eventToToken(e);
-        if (ovToken === "<C-C>") {
+        if (idle && ovToken === "<C-C>") {
           suppress(e);
           closeOverlay(false);
-          return;
-        }
-        if (ovToken === "<C-[>") {
-          suppress(e);
-          closeOverlay(true);
           return;
         }
         // Fall through to the normal engine (overlay textarea is plain,
@@ -3033,10 +3057,14 @@
         return;
       }
 
-      const token = eventToToken(e);
+      let token = eventToToken(e);
       if (!token) return;
       const focusedEditor = findEditor(eventTrueTarget(e));
       if (!focusedEditor) return;
+      if (docsCmdline) {
+        docsHandleCmdlineKeydown(e, token);
+        return;
+      }
       if (currentEditor !== focusedEditor) {
         if (currentEditor) editorModes.set(currentEditor, mode);
         currentEditor = focusedEditor;
@@ -3053,6 +3081,8 @@
       );
 
       if (mode === "insert") {
+        // So that undo can treat everything typed from here as one change.
+        executor.noteInsert();
         // Complex editors can't be driven in place (framework-owned DOM).
         // Esc escalates to the overlay editor instead of a broken normal
         // mode — the Surfingkeys/wasavi pattern.
@@ -3107,6 +3137,8 @@
       const editor = findEditor(trueTarget);
       if (!editor) return;
       currentEditor = editor;
+
+      if (!parser.awaitingCharFor) token = NAVIGATION_TOKENS[token] || token;
 
       // Let browser/Vimium handle privileged chords (C-t, C-w, C-l...).
       if (
@@ -3845,7 +3877,7 @@
       status.setAttribute("role", "status");
       status.setAttribute("aria-live", "polite");
       status.textContent =
-        "Esc saves · Ctrl-C discards · Plain text replaces the original formatting";
+        "Esc or :w saves · Ctrl-C or :q! discards";
       panel.appendChild(status);
 
       shadow.appendChild(style);
@@ -4191,6 +4223,8 @@
             blurredEditor = null;
           }
           if (blurredEditor || e.target === currentEditor) {
+            if (executor) executor.noteBlur(blurredEditor || currentEditor);
+            docsCmdline = null;
             if (blurredEditor && isTextEditor(blurredEditor)) {
               editorModes.set(blurredEditor, mode);
             } else if (currentEditor && isTextEditor(currentEditor)) {
@@ -4316,6 +4350,23 @@
         setTempNormal: (v) => {
           tempNormal = !!v;
         },
+        isTempNormal: () => tempNormal,
+        openPrompt: (type) => docsOpenCmdline(type, mode.startsWith("visual") && type === ":" ? "" : undefined),
+        // A copy event works on insecure pages too, and unlike a helper frame never moves focus.
+        copy: (text) => {
+          const onCopy = (event) => {
+            event.clipboardData.setData("text/plain", text);
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          };
+          window.addEventListener("copy", onCopy, true);
+          let copied = false;
+          try {
+            copied = document.execCommand("copy");
+          } catch (_) {}
+          window.removeEventListener("copy", onCopy, true);
+          if (!copied) navigator.clipboard?.writeText(text).catch(() => {});
+        },
         // Feed a key token to the parser (used for macro playback)
         feedKey: (token) => {
           try {
@@ -4347,14 +4398,7 @@
             if (next) next.focus();
           } catch (_) {}
         },
-        // Show a message via HUD
-        showMessage: (text, duration) => {
-          try {
-            if (typeof HUD !== "undefined" && HUD.show) {
-              HUD.show(text, duration);
-            }
-          } catch (_) {}
-        },
+        showMessage: (text, isError) => docsShowMessage(text, isError === true),
       };
       const settingsAPI = { getUseDisplayLines: () => false };
 

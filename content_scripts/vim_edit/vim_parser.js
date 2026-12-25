@@ -242,6 +242,7 @@
               kind: "prefix",
               keys: [...this.buffer],
               count: this._countVal(),
+              hasCount: !!(this.countStr || this.opCountStr),
               opCount: this._opCountVal(),
             };
           }
@@ -281,6 +282,7 @@
               kind: "command",
               command: { id: meta.id, args: { ...this.args }, modes: modes },
               count: this._countVal(),
+              hasCount: !!(this.countStr || this.opCountStr),
               register: this.register,
               keys: [...this.buffer],
             };
@@ -329,9 +331,12 @@
       const allowTextObj = this.haveOperator ||
         (this.runtimeMode === "visual" || this.runtimeMode === "visualLine");
       if (!operatorJustCompleted) {
-        const steppedMotion = this._stepMotionTrie(token);
-        progressed = progressed || steppedMotion.progressed;
-        awaitedChar = awaitedChar || steppedMotion.awaitedChar;
+        // After "di", "t" and "(" name the text object, not the motions of the same name.
+        if (!this.textObjectStarted() || awaitingMotionChar) {
+          const steppedMotion = this._stepMotionTrie(token);
+          progressed = progressed || steppedMotion.progressed;
+          awaitedChar = awaitedChar || steppedMotion.awaitedChar;
+        }
 
         const steppedText = allowTextObj ? this._stepTextObjTrie(token) : { progressed: false };
         progressed = progressed || steppedText.progressed;
@@ -358,6 +363,7 @@
           kind: "command",
           command: { id: meta.id, args: { ...this.args }, modes: meta.modes },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           register: this.register,
           keys: [...this.buffer],
         };
@@ -371,6 +377,7 @@
           operator: this.operatorMeta.id,
           target: this.selfNode.meta.target,
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           opCount: this._opCountVal(),
           register: this.register,
           keys: [...this.buffer],
@@ -388,6 +395,7 @@
           kind: "visual_textobj",
           textobj: { id: meta.id, type: meta.objType, delims: meta.delims },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           keys: [...this.buffer],
         };
         this.reset();
@@ -404,6 +412,7 @@
           operator: this.operatorMeta.id,
           textobj: { id: meta.id, type: meta.objType, delims: meta.delims },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           opCount: this._opCountVal(),
           register: this.register,
           keys: [...this.buffer],
@@ -421,6 +430,7 @@
           kind: "motion",
           motion: { id: meta.id, args: { ...this.args } },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           countSemantic: meta.countSemantic || null,
           register: this.register,
           keys: [...this.buffer],
@@ -439,6 +449,7 @@
           operator: this.operatorMeta.id,
           motion: { id: meta.id, args: { ...this.args } },
           count: this._countVal(),
+          hasCount: !!(this.countStr || this.opCountStr),
           opCount: this._opCountVal(),
           register: this.register,
           keys: [...this.buffer],
@@ -452,6 +463,7 @@
         keys: [...this.buffer],
         operator: this._opInfo(),
         count: this._countVal(),
+        hasCount: !!(this.countStr || this.opCountStr),
         opCount: this._opCountVal(),
       };
     }
