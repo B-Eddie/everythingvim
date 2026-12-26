@@ -549,13 +549,18 @@
 
   function docsExecCmdline() {
     if (!docsCmdline) return;
-    const type = docsCmdline.type;
-    const raw = docsCmdline.text;
+    const { type, text } = docsCmdline;
     const ex = activeExecutor();
     docsCloseCmdline();
-
+    whileDocsWorks((async () => {
+      await ex?.loadWhole?.(); // Searches and line numbers are about the whole document.
+      docsRunCmdline(type, text, ex);
+      await ex?.caughtUp?.();
+    })());
+  }
+  function docsRunCmdline(type, raw, ex) {
     if (type === "/" || type === "?") {
-      const pat = String(raw || "").trim();
+      const pat = String(raw || "");
       if (!pat) {
         // Bare "/" repeats the last search, like Vim.
         const last = ex && ex._lastSearch && ex._lastSearch.pattern;
@@ -3513,7 +3518,7 @@
       if (tempNormal) {
         tempNormal = false;
         try {
-          if (docsExecutor && docsExecutor.finishInsert) docsExecutor.finishInsert(insertOps);
+          if (docsExecutor?.finishInsert) whileDocsWorks(docsExecutor.finishInsert(insertOps));
         } catch (_) {}
         resetInsertOps();
         setMode("normal");

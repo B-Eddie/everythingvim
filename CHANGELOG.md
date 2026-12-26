@@ -11,7 +11,8 @@ New:
   CKEditor. They used to open in a pop-up.
 - `:s`, `:g/…/d` and `:sort` with ranges, in text fields and Google Docs. Formatting is kept.
 - Google Docs: commands now follow the text, not the lines on screen, so `D`, `A`, `o` and `J` work
-  in paragraphs that wrap. Keys typed quickly are no longer lost.
+  in paragraphs that wrap. Keys typed quickly are no longer lost. In long documents, `gg`, `G`,
+  searches and marks work on all of it.
 - A welcome page that covers the basics and Google Docs setup.
 - The help (`?`) lists the editing keys.
 
