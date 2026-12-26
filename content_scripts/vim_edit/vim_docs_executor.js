@@ -4777,6 +4777,24 @@
       return getSelectedText();
     }
 
+    // Whether the document can be read: "text", "empty" or "missing". Docs only puts its text on
+    // the page with Braille support on, and a second or so after the page has loaded. Without it
+    // there are two zero-width characters, or a lone space after a click. An empty document has
+    // nothing at all.
+    textState() {
+      const doc = getExecIframe()?.contentDocument;
+      if (doc?.querySelector("p, li, table, h1, h2, h3, h4, h5, h6, .kix-page")) return "text";
+      const box = doc?.querySelector("[role='textbox'], [contenteditable='true']");
+      return box && !box.textContent && !box.firstElementChild ? "empty" : "missing";
+    }
+
+    // Until the cursor has moved, a document we can't read looks empty too. Moving it there and
+    // back changes that, and does nothing in one that is really empty.
+    nudgeCursor() {
+      Adapter.right({});
+      Adapter.left({});
+    }
+
     joinOnce(withSpace) {
       Adapter.end({});
       const d = this.nav.whitespaceForwardDelta();

@@ -11,6 +11,9 @@
 //   Docs has it. What is selected is always there.
 // - Now and then Docs misses a move of the selection. Here that is every 29th (or every
 //   MISSth), not one in several hundred.
+// - With Braille support off there is no text in the mirror: two zero-width characters, or a lone
+//   space after a click, and nothing until the cursor moves. It is also missing for a second or
+//   two while the page loads. An empty document has an empty mirror.
 // It checks our logic. It can't prove that Docs itself hasn't changed.
 import { launch, serve, type } from "./harness.mjs";
 
@@ -32,7 +35,15 @@ function standIn(MISS) {
   };
   let spots = []; // [position, node, offset] for the start of each piece
   let from = 0, to = 0; // The lines that are in the mirror.
+  let hidden = null; // What the mirror holds instead of the text.
   function draw(edited) {
+    if (hidden !== null || !chars.length) {
+      box.innerHTML = hidden ?? "";
+      sel.collapse(box, 0);
+      spots = [[0, box, 0]];
+      deaf = true;
+      return;
+    }
     const all = text().split("\n");
     const lineOf = (i) => text().slice(0, i).split("\n").length - 1;
     const near = Math.min(lineOf(anchor), lineOf(focus)) - (edited ? 1 : 9);
@@ -146,6 +157,7 @@ function standIn(MISS) {
     put("");
   }
   function key(code, e) {
+    if (hidden === "" && chars.length) hidden = "\u200b\u200b";
     const t = text(),
       rowStart = () => {
         const ls = t.lastIndexOf("\n", focus - 1) + 1;
@@ -207,6 +219,10 @@ function standIn(MISS) {
     }));
     anchor = focus = pos || 0;
     box.focus();
+    draw(true);
+  };
+  window.setHidden = (html) => {
+    hidden = html;
     draw(true);
   };
   window.getDoc = text;
@@ -422,10 +438,10 @@ const part = process.env.PART;
 const jobs = [90, 0].flatMap((delay) => [...cases, ...long].map((c) => [...c, delay]))
   .filter((c) =>
     (!only || c[2] === only) &&
-    (!part || (part === "long") === (c[0].length > 1000))
+    part !== "hidden" && (!part || (part === "long") === (c[0].length > 1000))
   );
 const total = jobs.length;
-async function open(browser) {
+async function open(browser, text = "x", hidden = null) {
   const p = await browser.newPage();
   await p.emulateFocusedPage(true);
   await p.setRequestInterception(true);
@@ -440,14 +456,126 @@ async function open(browser) {
   );
   await p.goto("https://docs.google.com/document/d/test/edit");
   await p.waitForFunction(() => document.documentElement.dataset.everythingvimEditReady === "true");
-  await new Promise((r) => setTimeout(r, 500));
-  await p.evaluate(() => window.setDoc("x", 0));
+  if (hidden === null && text) await new Promise((r) => setTimeout(r, 500));
+  await p.evaluate(
+    (t, h) => (window.setHidden(h), window.setDoc(t, 0)),
+    text,
+    hidden,
+  );
   await p.keyboard.press("Escape");
   await new Promise((r) => setTimeout(r, 60));
   return p;
 }
 const server = await serve({ "/": "x" });
 let bad = 0;
+// A document that can't be read must not be changed by a command.
+async function withoutText(browser) {
+  const text = "alpha beta gamma\nsecond line\nthird";
+  const zero = "\u200b\u200b", space = "<span>\u00a0</span>";
+  const check = (name, got, want) => {
+    if (got === want) return;
+    bad++;
+    console.log(
+      `${name}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`,
+    );
+  };
+  const state = (p) =>
+    p.evaluate(() => {
+      const box = document.querySelector("iframe").contentDocument.body;
+      return [
+        box.dataset.everythingvimMode,
+        /Braille/.test(document.documentElement.innerText),
+      ]
+        .join();
+    });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await Promise.all([zero, space].map(async (hidden) => {
+    const name = hidden === zero ? "Braille support off" : "Braille support off, after a click";
+    const p = await open(browser, text, hidden);
+    await wait(3200);
+    check(name, await state(p), "insert,true");
+    for (
+      const keys of ["<Esc>x", "<Esc>dd", "<Esc>dw.", "<Esc>:%s/a/b/g<CR>"]
+    ) {
+      await p.evaluate((t) => window.setDoc(t, 6), text);
+      await type(p, "<Esc>", 0);
+      await wait(100);
+      check(`${name}, ${keys}`, await state(p), "insert,true");
+      // They are typed, like in any document without the extension.
+      const typed = keys.replace("<Esc>", "").replace("<CR>", "\n");
+      await type(p, keys.replace("<Esc>", ""), 0);
+      await wait(100);
+      check(
+        `${name}, ${keys}`,
+        await p.evaluate(() => window.getDoc()),
+        text.slice(0, 6) + typed + text.slice(6),
+      );
+    }
+    // Turned on, without a reload.
+    await p.evaluate(
+      (t) => (window.setHidden(null), window.setDoc(t, 6)),
+      text,
+    );
+    await type(p, "<Esc>dw", 0);
+    await wait(400);
+    check(
+      `${name}, then on`,
+      await p.evaluate(() => window.getDoc()),
+      text.replace(" ", ""),
+    );
+    await p.close();
+  }));
+  await Promise.all(["", zero].map(async (hidden) => {
+    const p = await open(browser, text, hidden);
+    await type(p, "dwx", 0);
+    await wait(700);
+    await p.evaluate(() => window.setHidden(null));
+    await wait(900);
+    check(
+      "keys while the text loads",
+      await p.evaluate(() => window.getDoc()),
+      text.replace("alpha b", ""),
+    );
+    await p.close();
+  }));
+  // A new document, and one that looks new because its cursor hasn't moved yet.
+  const some = "xddD.J~dGdgg";
+  for (
+    const [doc, keys, want] of [["", "ihello<Esc>x", "hell"], [
+      text,
+      some,
+      some + text,
+    ]]
+  ) {
+    const p = await open(browser, doc, doc ? "" : null);
+    await wait(3200);
+    await type(p, keys, 30);
+    await wait(500);
+    check(
+      `empty mirror, ${keys}`,
+      await p.evaluate(() => window.getDoc()),
+      want,
+    );
+    await p.close();
+  }
+  // Emptying a document and going on, right after it opened.
+  const three = "one\ntwo\nthree";
+  const flows = [
+    ["dGione two<Esc>0dw", "two"],
+    ["ggVGdione two<CR>three<Esc>Vkd", ""],
+    ["dGiab<Esc>0$x", "a"],
+    ["dGP", three + "\n"],
+    ["ggdGiab<CR>cd<CR>ef<Esc>ggVjd", "ef"],
+    ["dGxx~Ddwione two<Esc>dbx", "one "],
+  ];
+  await Promise.all(flows.map(async ([keys, want]) => {
+    const p = await open(browser, three);
+    await type(p, keys, 30);
+    await wait(500);
+    check(`emptied, ${keys}`, await p.evaluate(() => window.getDoc()), want);
+    await p.close();
+  }));
+}
 await Promise.all(Array.from({ length: 5 }, async () => {
   const browser = await launch({ protocolTimeout: 20000 });
   let p = await open(browser);
@@ -508,6 +636,9 @@ await Promise.all(Array.from({ length: 5 }, async () => {
       console.log("formatting lost by :s : " + kept);
     }
   }
+  if (
+    !jobs.hiddenDone && (jobs.hiddenDone = true) && !only && part !== "long"
+  ) await withoutText(browser);
   await browser.close();
 }));
 server.close();

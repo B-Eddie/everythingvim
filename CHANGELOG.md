@@ -1,5 +1,11 @@
 # Changelog
 
+1.1.1
+
+- Google Docs: with Braille support off, commands could delete the wrong text. Now they leave the
+  document alone and say which setting to turn on.
+- Google Docs: keys pressed while a document is still loading wait for it.
+
 1.1.0
 
 Everything Vim is now called Vim Everywhere. Your settings carry over.

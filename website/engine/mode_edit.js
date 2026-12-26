@@ -116,7 +116,7 @@
   }
 
   // Docs message area: VFD shows Ex output and errors on the bottom line.
-  function docsShowMessage(text, isError) {
+  function docsShowMessage(text, isError, ms) {
     try {
       if (!text) {
         docsMessage = null;
@@ -130,7 +130,7 @@
         docsMessageTimer = 0;
       }
       if (docsMessage) {
-        const ttl = docsMessage.isError ? 4000 : 2500;
+        const ttl = ms || (docsMessage.isError ? 4000 : 2500);
         docsMessageTimer = setTimeout(() => {
           docsMessageTimer = 0;
           docsMessage = null;
@@ -2804,18 +2804,59 @@
     };
     promise.then(done, done);
   }
+  // Commands work on the text that Docs puts on the page. Without it they would change the wrong
+  // part of the document, so they wait for it, and if it doesn't come we say what to turn on.
+  let docsLoadedBy = 0; // When the text should be there. 0 once it has been.
+  let docsTextNeverCame = false;
+  let docsIsEmpty = false;
+  async function waitForDocsText() {
+    const enough = Math.max(docsLoadedBy, performance.now() + 1000);
+    for (let state; (state = docsExecutor.textState()) !== "text";) {
+      if (performance.now() > (state === "empty" ? docsLoadedBy : enough)) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (docsExecutor.textState() === "empty") docsExecutor.nudgeCursor();
+    docsTextNeverCame = docsExecutor.textState() === "missing";
+    docsIsEmpty = docsExecutor.textState() === "empty";
+  }
+  // Returns true if the key was dealt with here, because the document can't be read.
+  function docsCannotRead(e, token) {
+    const state = docsExecutor ? docsExecutor.textState() : "text";
+    if (state === "text") docsLoadedBy = 0;
+    if (state !== "missing") docsTextNeverCame = false;
+    if (state !== "empty") docsIsEmpty = false;
+    if (state === "text" || docsIsEmpty) return false;
+    if (!docsTextNeverCame) {
+      holdDocsKey(e, token, true);
+      whileDocsWorks(waitForDocsText());
+      return true;
+    }
+    suppress(e);
+    parser?.reset();
+    tempNormal = false;
+    replaceMode = false;
+    if (mode !== "insert") setMode("insert");
+    docsShowMessage(
+      "Vim needs Braille support: Tools > Accessibility, tick screen reader and Braille support",
+      true,
+      10000,
+    );
+    return true;
+  }
   const docsStarted = []; // What the command line started and hasn't finished yet.
   function whileDocsWorksOn(result) {
     if (!result?.then) return;
     docsStarted.push(result);
     whileDocsWorks(result);
   }
-  function holdDocsKey(e, token) {
+  function holdDocsKey(e, token, first) {
     suppress(e);
     markSuppressed(e);
     const { key, code, keyCode, ctrlKey, altKey, metaKey, shiftKey, target } = e;
     const nothing = () => {};
-    docsHeldKeys.push({
+    docsHeldKeys[first ? "unshift" : "push"]({
       ...{ key, code, keyCode, ctrlKey, altKey, metaKey, shiftKey, target, token },
       type: "keydown",
       isTrusted: true,
@@ -3309,6 +3350,7 @@
           const doc = frame.contentDocument;
           if (!doc?.defaultView || attached.has(doc)) continue;
           attached.add(doc);
+          docsLoadedBy = performance.now() + 3000;
           doc.defaultView.addEventListener("keydown", (event) => {
             if (!frame.isConnected || frame.contentDocument !== doc) return;
             onKeyDown(event);
@@ -3386,6 +3428,8 @@
       } catch (_) {}
       return;
     }
+    const leaving = token === "<ESC>" || token === "<C-[>" || token === "<C-O>";
+    if (!e.metaKey && (mode !== "insert" || leaving) && docsCannotRead(e, token)) return;
     // ":", "/", "?" open the command line from normal/visual (never insert).
     if (token === ":" && (mode === "normal" || mode === "visual" || mode === "visualLine")) {
       suppress(e);
@@ -3400,7 +3444,11 @@
     }
 
     if (mode === "insert") {
-      if (token === "<C-C>" && docsExecutor?.getSelectedText()) return; // copying, not leaving
+      // Copying, not leaving.
+      if (
+        token === "<C-C>" &&
+        (docsExecutor?.getSelectedText() || docsExecutor?.textState() === "missing")
+      ) return;
       if (
         token === "<ESC>" ||
         token === "<C-C>" ||

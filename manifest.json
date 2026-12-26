@@ -3,7 +3,7 @@
   "manifest_version": 3,
   "name": "Vim Everywhere: Vim for Google Docs & Text Fields",
   "short_name": "Vim Everywhere",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Vimium-style page navigation plus real Vim editing in Google Docs, Gmail and every text field. Free and open source.",
   "icons": {
     "16": "icons/icon16.png",
