@@ -554,7 +554,9 @@
     docsCloseCmdline();
     whileDocsWorks((async () => {
       await ex?.loadWhole?.(); // Searches and line numbers are about the whole document.
+      docsStarted.length = 0;
       docsRunCmdline(type, text, ex);
+      await Promise.allSettled(docsStarted); // Only one thing at a time may wait for Docs.
       await ex?.caughtUp?.();
     })());
   }
@@ -2802,8 +2804,11 @@
     };
     promise.then(done, done);
   }
+  const docsStarted = []; // What the command line started and hasn't finished yet.
   function whileDocsWorksOn(result) {
-    if (result?.then) whileDocsWorks(result);
+    if (!result?.then) return;
+    docsStarted.push(result);
+    whileDocsWorks(result);
   }
   function holdDocsKey(e, token) {
     suppress(e);

@@ -1663,7 +1663,9 @@
       if ((c === a && d === b) || text === old.slice(0, a) + str + old.slice(b)) return false;
       if (c < 0 || d < c || text !== old.slice(0, c) + str + old.slice(d)) return false;
       const inside = a <= c && d <= b; // Then the rest of a..b can still go.
-      if (!inside && c !== d) {
+      const lost = old.slice(c, d);
+      if (!inside && (lost.length > 80 || lost.includes("\n"))) {
+        // With its formatting. Docs may undo more than this edit, which the caller then reports.
         this.edited = null;
         clickMenu(MENU_ITEMS.undo);
         await waitForDocsMenu();
@@ -1674,7 +1676,7 @@
       await this.select(from, to);
       await this.settle();
       if (!this.isSelected(from, to)) return false;
-      this.insertReplacementText(inside ? str : "");
+      this.insertReplacementText(inside ? str : lost);
       if (this.unsure) this.unsure.tries = tries + 1;
       await this.settle();
       return !inside;
@@ -4639,7 +4641,13 @@
       if (!edits.length) return this._vimMsg("Pattern not found: " + pat, true);
       this.pushChangePosition();
       this._recordJumpBeforeMove();
+      // The cursor goes to the last line that was changed.
+      let line = this.base + core.T.ls(Math.max(...edits.map((e) => e.a)));
+      const above = edits.filter((e) => this.base + e.b < line);
+      line += above.reduce((n, e) => n + e.str.length - (e.b - e.a), 0);
       if (await this.applyEdits(edits)) {
+        await this.goTo(line);
+        this.coreMotion("first_non_blank", 1, false, {});
         this._vimMsg(`${edits.length} substitution${edits.length === 1 ? "" : "s"}`, false);
       }
     }
