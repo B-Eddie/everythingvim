@@ -64,12 +64,12 @@ Firefox, which allows 45 characters:
 
 ## Images
 
-| File                   | Use                     | Caption (Firefox)                                |
-| ---------------------- | ----------------------- | ------------------------------------------------ |
-| `1-text-fields.png`    | Screenshot 1            | Vim keys in every text field                     |
-| `2-google-docs.png`    | Screenshot 2            | The same keys work in Google Docs (illustration) |
-| `3-links.png`          | Screenshot 3            | Press f and type a label to open a link          |
-| `4-search.png`         | Screenshot 4            | Search tabs, bookmarks and history               |
-| `5-help.png`           | Screenshot 5            | Press ? to see every key                         |
-| `tile-440x280.png`     | Chrome small promo tile |                                                  |
-| `marquee-1400x560.png` | Chrome marquee tile     |                                                  |
+| File                   | Use                     | Caption (Firefox)                       |
+| ---------------------- | ----------------------- | --------------------------------------- |
+| `1-text-fields.png`    | Screenshot 1            | Vim keys in every text field            |
+| `2-google-docs.png`    | Screenshot 2            | The same keys work in Google Docs       |
+| `3-links.png`          | Screenshot 3            | Press f and type a label to open a link |
+| `4-search.png`         | Screenshot 4            | Search tabs, bookmarks and history      |
+| `5-help.png`           | Screenshot 5            | Press ? to see every key                |
+| `tile-440x280.png`     | Chrome small promo tile |                                         |
+| `marquee-1400x560.png` | Chrome marquee tile     |                                         |

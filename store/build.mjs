@@ -1,5 +1,6 @@
 // Lays out the store screenshots, promo tiles and the website's share image from store/shots.
-// Run `node store/capture.mjs` first, then `node store/build.mjs`. Results go to store/images.
+// `store/shots/docs.png` is a capture of a real Google Doc, made by hand. For the others run
+// `node store/capture.mjs` first, then `node store/build.mjs`. Results go to store/images.
 import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -16,17 +17,15 @@ const css = `
   * { box-sizing: border-box; margin: 0 }
   body { background: #121317; color: #e9ebee; font: 22px/1.45 system-ui; overflow: hidden; height: 100vh }
   h1 { font: 700 46px/1.15 Mono; letter-spacing: -.045em; text-wrap: balance }
-  h1 b, .cur { background: #a8ff53; color: #121317; font-weight: inherit; padding: 0 .04em; margin-right: .03em }
+  h1 b { background: #a8ff53; color: #121317; font-weight: inherit; padding: 0 .04em; margin-right: .03em }
   p { color: #b9bec8; margin-top: 12px }
   kbd { font: 600 .85em Mono; color: #e9ebee; border: 1px solid #4a4e58; background: #1f2127; border-radius: 6px; padding: 2px 9px }
   .top { padding: 46px 64px 0 }
   .frame { position: absolute; left: 64px; right: 64px; top: 184px; bottom: 0; overflow: hidden;
     border: 1px solid #3b3e45; border-bottom: 0; border-radius: 12px 12px 0 0; background: #fff }
   .shot { display: block; width: 100% }
-  .doc { position: absolute; left: 64px; top: 184px; bottom: 0; width: 700px; background: #fff; color: #1f2328;
-    border-radius: 12px 12px 0 0; padding: 52px 60px; font: 25px/1.75 Georgia, serif }
-  .doc h2 { font: 400 37px Georgia, serif; margin-bottom: 18px }
-  .doc .sel { background: #cfe3ff }
+  .doc { position: absolute; left: 64px; top: 184px; bottom: 0; width: 700px; background: #fff; overflow: hidden;
+    border-radius: 12px 12px 0 0 }
   .side { position: absolute; left: 812px; right: 56px; top: 184px }
   .side div { display: grid; grid-template-columns: 116px 1fr; align-items: baseline; padding: 13px 0; border-top: 1px solid #33363e; font-size: 20px }
   .side .setup { display: block; color: #b9bec8; font-size: 18px; padding-top: 18px }
@@ -53,9 +52,8 @@ const images = {
     800,
     screen(
       "Google Docs too",
-      "Motions, operators, text objects, search and dot repeat, right in your document.",
-      `<div class="doc"><h2>Project notes</h2>The launch moved to March so we can finish the <span class="cur">r</span>eview.
-      Dana owns the checklist and Sam owns the budget.<br><br>Next week we'll pick a venue and send the invitations.</div>
+      "Here, <kbd>viw</kbd> selected a word. Motions, text objects, search and dot repeat all work.",
+      `<div class="doc">${shot("docs")}</div>
     <div class="side"><div><span><kbd>ciw</kbd></span>Change a word</div><div><span><kbd>dap</kbd></span>Delete a paragraph</div>
       <div><span><kbd>/venue</kbd></span>Find text</div><div><span><kbd>:%s</kbd></span>Find and replace</div>
       <div><span><kbd>.</kbd></span>Repeat the last change</div>
