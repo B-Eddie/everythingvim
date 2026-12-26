@@ -18,7 +18,8 @@ New:
 
 Changed:
 
-- Gmail is on by default. To turn it off, add an exclusion in Options.
+- Gmail is on by default. If you changed your list of excluded sites before, Gmail is still on it.
+  Remove it in Options to use Vim there.
 - `t` opens the browser's own new tab page.
 - A field you left with `Esc` starts in insert mode when you return to it.
 - Monaco, CodeMirror and Ace keep their own keys.

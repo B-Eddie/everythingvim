@@ -8,11 +8,24 @@ browser, the keys you pressed, and what you expected.
 **Chrome:** open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and pick
 this folder.
 
-**Firefox:** run `./make.js package`, open `about:debugging#/runtime/this-firefox`, choose **Load
-Temporary Add-on** and pick `dist/firefox/manifest.json`.
+**Firefox:** run `deno install` and `./make.js package`, open
+`about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and pick
+`dist/firefox/manifest.json`.
 
 You need [Deno](https://deno.land) 2.9 or later for the build and unit tests, and Node for the
 browser tests.
+
+## Building the store packages
+
+On macOS or Linux, with Deno 2.9 or later:
+
+    deno install                   # once, gets the packages the build script uses
+    ./make.js package
+
+This writes `dist/vim-everywhere-chrome-<version>.zip` and
+`dist/vim-everywhere-firefox-<version>.zip`. Nothing is minified or bundled.
+`content_scripts/vim_edit/vim_motions_inline.js` is generated from `vim_motions.json` by
+`python3 build_scripts/gen_motions_inline.py`.
 
 ## How it's put together
 
