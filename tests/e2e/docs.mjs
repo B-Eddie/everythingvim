@@ -7,11 +7,14 @@
 //   in an uneditable span, and spaces at a paragraph's ends are non-breaking.
 // - Edits show up in the mirror at once.
 // - After an edit only the paragraphs around the cursor are there: as few as one on each side. More
-//   are added when the cursor gets to the edge, and what is selected is always there.
+//   are added a moment after the cursor gets to the edge, which also puts the selection back where
+//   Docs has it. What is selected is always there.
+// - Now and then Docs misses a move of the selection. Here that is every 29th (or every
+//   MISSth), not one in several hundred.
 // It checks our logic. It can't prove that Docs itself hasn't changed.
 import { launch, serve, type } from "./harness.mjs";
 
-function standIn() {
+function standIn(MISS) {
   const ROW = 90;
   const f = document.querySelector("iframe"), d = f.contentDocument;
   d.open();
@@ -103,9 +106,9 @@ function standIn() {
   }
   // After it has looked at the selection or set it, Docs ignores everything until the browser's
   // own report, which it takes for an echo.
-  let deaf = false;
+  let deaf = false, edge = 0, reports = 0;
   d.addEventListener("selectionchange", (e) => {
-    const skip = deaf;
+    const skip = deaf || (e.isTrusted && ++reports % MISS === 0);
     deaf = e.isTrusted ? false : true;
     if (skip || !sel.rangeCount) return;
     anchor = where(sel.anchorNode, sel.anchorOffset);
@@ -113,10 +116,24 @@ function standIn() {
     const line = (i) => text().slice(0, i).split("\n").length - 1;
     const [a, b] = [anchor, focus].map(line);
     const last = text().split("\n").length;
-    if ((Math.min(a, b) <= from && from) || (Math.max(a, b) >= to - 1 && to < last)) draw();
+    if (
+      (Math.min(a, b) <= from && from) ||
+      (Math.max(a, b) >= to - 1 && to < last)
+    ) {
+      setTimeout(() => draw(), 4 + 8 * (edge++ % 3));
+    }
   });
   function put(str) {
     const a = Math.min(anchor, focus), b = Math.max(anchor, focus);
+    if (text().slice(a, b) === str) { // The mirror stays, but the selection is Docs' again.
+      const find = (i) => {
+        const s = spots.find(([at, , len]) => at <= i && i <= at + len) ||
+          spots[0];
+        return [s[1], i - s[0]];
+      };
+      sel.setBaseAndExtent(...find(anchor), ...find(focus));
+      return;
+    }
     const tag = chars[a]?.tag && chars[a - 1]?.tag === chars[a].tag ? chars[a].tag : undefined;
     chars.splice(a, b - a, ...[...str].map((ch) => ({ ch, tag })));
     anchor = focus = a + str.length;
@@ -154,7 +171,9 @@ function standIn() {
       if (!e.shiftKey) anchor = focus;
       draw();
     };
-    if (code === 37) go(e.metaKey ? rowStart() : focus - 1);
+    if ((code === 37 || code === 39) && anchor !== focus && !e.shiftKey) {
+      go((code === 37 ? Math.min : Math.max)(anchor, focus));
+    } else if (code === 37) go(e.metaKey ? rowStart() : focus - 1);
     else if (code === 39) go(e.metaKey ? rowEnd() : focus + 1);
     else if (code === 38) go(e.metaKey ? 0 : row(-1));
     else if (code === 40) go(e.metaKey ? chars.length : row(1));
@@ -196,7 +215,7 @@ function standIn() {
 const page = `<!doctype html><title>Doc - Google Docs</title><body>
 <div class="docs-titlebar">Doc</div><div class="kix-appview-editor" style="height:400px;overflow:auto"><canvas></canvas></div>
 <iframe class="docs-texteventtarget-iframe" style="width:600px;height:200px"></iframe>
-<script>(${standIn})()</script>`;
+<script>(${standIn})(${process.env.MISS || 29})</script>`;
 
 const LONG = "lorem ipsum dolor ".repeat(20).trim();
 const many = (n, f = (i) => `line ${i} of it`) => Array.from({ length: n }, (_, i) => f(i));
@@ -263,8 +282,18 @@ const long = [
   [60, "xjjjj3dd", (l) => (l[60] = "ine 60 of it", l.splice(64, 3))],
   [60, "xd3jx", (l) => l.splice(60, 5, "ine 64 of it")],
   [60, "x5jyyggp", (l) => (l[60] = "ine 60 of it", l.splice(1, 0, l[65]))],
-  [60, "maobc<Esc>gg'ax", (l) => (l[60] = "ine 60 of it", l.splice(61, 0, "bc"))],
-  [60, "xggGx``x", (l) => (l[60] = "ine 60 of it", l[0] = "ine 0 of it", l[119] = "ine 119 of it")],
+  [
+    60,
+    "maobc<Esc>gg'ax",
+    (l) => (l[60] = "ine 60 of it", l.splice(61, 0, "bc")),
+  ],
+  [
+    60,
+    "xggGx``x",
+    (
+      l,
+    ) => (l[60] = "ine 60 of it", l[0] = "ine 0 of it", l[119] = "ine 119 of it"),
+  ],
   [60, "xvjjdx", (l) => l.splice(60, 3, "ne 62 of it")],
   [60, "ve<Esc>xggGgvd", (l) => l[60] = l[60].slice(4)],
   [60, "yypx", (l) => l.splice(61, 0, "ine 60 of it")],
@@ -425,9 +454,11 @@ await Promise.all(Array.from({ length: 5 }, async () => {
       await p.evaluate((t, n) => window.setDoc(t, n), text, pos);
       await type(p, keys, delay);
       let got;
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0, still = 0, was; still < 60; i++) {
         await new Promise((r) => setTimeout(r, i ? 25 : 80));
         if ((got = await p.evaluate(() => window.getDoc())) === want) break;
+        still = got === was ? still + 1 : 0;
+        was = got;
       }
       await p.keyboard.press("Escape");
       await new Promise((r) => setTimeout(r, 40));
@@ -435,9 +466,18 @@ await Promise.all(Array.from({ length: 5 }, async () => {
     };
     let got = await run();
     if (got !== want) { // Not because of what an earlier case left behind?
+      const first = got;
       await p.close();
       p = await open(browser);
       got = await run();
+      if (got === want) {
+        const [a, b] = [first, want].map((t) => t.split("\n"));
+        const i = a.findIndex((x, n) => x !== b[n]);
+        console.log(
+          `${keys} @${pos}: passed on its second try. First: ${a.length} lines for ${b.length},`,
+          `line ${i} "${a[i]?.slice(0, 40)}" for "${b[i]?.slice(0, 40)}"`,
+        );
+      }
     }
     if (got !== want) {
       bad++;

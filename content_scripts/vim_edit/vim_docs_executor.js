@@ -123,6 +123,8 @@
     return document.activeElement || document.body;
   }
 
+  let wanted = null; // Where setCaretIndex() put the selection, until Docs has followed.
+
   function sendKeyEvent(key, mods = { shift: false, control: false, alt: false, meta: false }) {
     const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
     let keyCode = KEY_CODES[key];
@@ -161,6 +163,7 @@
     try {
       const editorEl = findEditorElement();
       if (!editorEl) return;
+      wanted = null;
       tellDocs();
       // Dispatch real modifier keydowns so Docs honors combos like Shift+Arrow
       const modKeys = [];
@@ -719,6 +722,12 @@
         setTimeout(resolve, left);
       });
     }
+  }
+  function insertIntoDocs(text, target = readMirror().root) {
+    const dataTransfer = new DataTransfer(), inputType = "insertReplacementText";
+    dataTransfer.setData("text/plain", text);
+    const init = { inputType, data: text, dataTransfer, bubbles: true, cancelable: true };
+    target.dispatchEvent(new InputEvent("beforeinput", init));
   }
   // Before sending a key or an edit right after moving the selection: has Docs look now.
   function tellDocs() {
@@ -1463,6 +1472,8 @@
         const spot = mirrorSpot(map, Math.max(0, Math.min(index, map.text.length)));
         if (withShift) sel.extend(...spot);
         else sel.collapse(...spot);
+        const { anchor, focus } = this.caretIndex(), base = this.baseOf(map);
+        wanted = { anchor: base + anchor, focus: base + focus };
         return true;
       } catch (_) {
         return false;
@@ -1501,6 +1512,10 @@
       this.modeAPI = modeAPI;
       this.settingsAPI = settingsAPI || { getUseDisplayLines: () => false };
       this.nav = new GDocsNavigator();
+      this.nav.baseOf = (map) => {
+        if (this.known?.map !== map) this.noteText();
+        return this.base;
+      };
       this.lastFind = null; // { dir: 'right'|'left', target: 'x', till: boolean }
       this.vlDisp = null; // visual-line displacement counter
       this.registers = { '"': { text: "", type: "char" } }; // in-memory registers with type
@@ -1517,6 +1532,8 @@
       // Positions that are kept are in the whole document. The mirror starts at `base` in it.
       this.base = 0;
       this.edited = null;
+      this.selected = false; // Did Docs have text selected when it was last in step?
+      this.unsure = null; // The last edit, until it is known that Docs made it in the right place.
       this.known = null; // { map, text, whole, caret }: the document as far as it was seen
       this._lastSearch = null; // { pattern, dir: 'forward'|'backward' }
       // Load persisted last-exit position (per-document) if available
@@ -1534,10 +1551,11 @@
       if (!result || !result.kind) return;
       focusEditor();
       if (docsIsBehind()) await docsCaughtUp();
+      this.selected = !this.nav.getSelAndRange().sel?.isCollapsed;
       await this.run(result);
-      await docsCaughtUp();
+      await this.settle();
       await this.placeCursor();
-      await docsCaughtUp();
+      await this.settle();
       this.noteText();
     }
 
@@ -1562,7 +1580,104 @@
     }
 
     caughtUp() {
-      return docsCaughtUp();
+      return this.settle();
+    }
+
+    // Waits until Docs has seen the selection. When the cursor gets near the edge of the mirror, Docs
+    // redraws it a little later and puts the selection back where it was, so this checks.
+    async settle() {
+      await docsCaughtUp();
+      const isRange = () => !this.nav.getSelAndRange().sel?.isCollapsed;
+      if (wanted && this.selected && !(isRange() && this.modeAPI.isVisual())) {
+        // Docs may have missed the move and still have text selected, which the next edit would
+        // replace. It never misses a key.
+        const { anchor, focus } = wanted;
+        sendKeyEvent("left");
+        await docsCaughtUp();
+        await this.select(anchor, focus);
+      }
+      this.selected = false;
+      for (let i = 0; wanted && i < 5; i++) {
+        const { anchor, focus } = wanted;
+        if (this.isSelected(anchor, focus)) {
+          if (anchor !== focus || !readMirror().root.isContentEditable) break;
+          // An edit that changes nothing makes Docs show where its own cursor is.
+          insertIntoDocs("");
+          if (this.isSelected(anchor, focus)) break;
+          await docsCaughtUp();
+        }
+        await this.select(anchor, focus);
+      }
+      wanted = null;
+      this.selected = isRange();
+      const { unsure } = this;
+      this.unsure = null;
+      if (unsure && await this.wentElsewhere(unsure)) {
+        await this.select(unsure.a, unsure.b);
+        await this.settle();
+        if (!this.isSelected(unsure.a, unsure.b)) return;
+        this.insertReplacementText(unsure.str);
+        if (this.unsure) this.unsure.tries = unsure.tries + 1;
+        await this.settle();
+      }
+    }
+
+    isSelected(anchor, focus) {
+      this.noteText();
+      const at = this.nav.caretIndex();
+      return this.base + at.anchor === anchor && this.base + at.focus === focus;
+    }
+
+    // Selects between two places in the document.
+    async select(anchor, focus) {
+      this.noteText();
+      const end = this.base + (readMirror()?.text.length || 0);
+      if (Math.min(anchor, focus) < this.base || Math.max(anchor, focus) > end) {
+        wanted = null;
+        await this.loadWhole();
+      }
+      this.nav.setCaretIndex(anchor - this.base, false);
+      if (focus !== anchor) this.nav.setCaretIndex(focus - this.base, true);
+      await docsCaughtUp();
+    }
+
+    // About one time in 600, Docs misses a move of the selection and makes the next edit where its
+    // cursor was before. This tells whether it did, and takes back what it put there.
+    async wentElsewhere({ a, b, str, old, map, tries }) {
+      if (tries > 3 || old.slice(a, b) === str) return false;
+      if (readMirror() === map) {
+        // Nothing changed. Docs has then put the selection back, or is late.
+        const at = this.nav.caretIndex(), { base } = this;
+        const moved = base + at.start !== a || base + at.index !== b;
+        for (let i = 0; !moved && i < 20 && readMirror() === map; i++) await sleep(10);
+        if (readMirror() === map) this.edited = null;
+        return readMirror() === map;
+      }
+      const end = this.position();
+      if (this.known.text === old) {
+        this.edited = null;
+        return true;
+      }
+      // Docs replaced c..d with `str` instead of a..b.
+      const { text } = this.known, c = end - str.length, d = old.length - (text.length - end);
+      if ((c === a && d === b) || text === old.slice(0, a) + str + old.slice(b)) return false;
+      if (c < 0 || d < c || text !== old.slice(0, c) + str + old.slice(d)) return false;
+      const inside = a <= c && d <= b; // Then the rest of a..b can still go.
+      if (!inside && c !== d) {
+        this.edited = null;
+        clickMenu(MENU_ITEMS.undo);
+        await waitForDocsMenu();
+        this.noteText();
+        return this.known.text === old;
+      }
+      const [from, to] = inside ? [a, b - (d - c) + str.length] : [c, end];
+      await this.select(from, to);
+      await this.settle();
+      if (!this.isSelected(from, to)) return false;
+      this.insertReplacementText(inside ? str : "");
+      if (this.unsure) this.unsure.tries = tries + 1;
+      await this.settle();
+      return !inside;
     }
 
     needsWhole(result) {
@@ -1597,7 +1712,7 @@
     // the selection and the view back.
     async loadWhole() {
       if (!readMirror() || readMirror().whole) return;
-      await docsCaughtUp();
+      await this.settle();
       this.noteText();
       const before = this.nav.caretIndex(), { text } = readMirror();
       if (before.index < 0) return;
@@ -1608,7 +1723,9 @@
       let at = this.nav.caretIndex().anchor; // Now counted from the document's start.
       sendKeyEvent("home", { control: true });
       sendKeyEvent("end", { control: true, shift: true });
-      await docsCaughtUp();
+      // A key, which Docs never misses, so that it can't be left with everything selected.
+      sendKeyEvent("home", { control: true });
+      await this.settle();
       const map = readMirror();
       if (near(map.text, at) !== here) {
         // In a table, Docs selects whole cells. Look for the place by its text.
@@ -1618,7 +1735,7 @@
       map.whole = true;
       this.nav.setCaretIndex(at, false);
       if (length) this.nav.setCaretIndex(at + length, true);
-      await docsCaughtUp();
+      await this.settle();
       if (pane && pane.scrollTop !== top) pane.scrollTop = top;
       this.noteText();
     }
@@ -1680,10 +1797,7 @@
     }
 
     async goTo(position) {
-      this.noteText();
-      const end = this.base + (readMirror()?.text.length || 0);
-      if (position < this.base || position > end) await this.loadWhole();
-      this.nav.setCaretIndex(position - this.base, false);
+      await this.select(position, position);
     }
 
     async run(result) {
@@ -1759,15 +1873,15 @@
     // finishInsert: called on ESC. ops is an array of {type:'text',value} or {type:'bs',count}.
     // For backwards compat, accepts a plain string and converts to a single text op.
     async finishInsert(ops) {
-      await docsCaughtUp();
+      await this.settle();
       await this.recordInsert(ops);
-      await docsCaughtUp();
+      await this.settle();
       // Leaving insert mode puts the cursor on the character before it.
       const core = this.core();
       if (!core) return;
       const { T, p } = core;
       if (p > T.ls(p)) this.nav.setCaretIndex(T.prev(p), false);
-      await docsCaughtUp();
+      await this.settle();
     }
 
     // A key that was pressed while Docs was busy, now that insert mode is on.
@@ -1933,7 +2047,7 @@
         default:
           break;
       }
-      if (needsWait) await docsCaughtUp();
+      if (needsWait) await this.settle();
     }
 
     // Apply ops in sequence: text inserts via insertReplacementText, bs sends backspace keystrokes.
@@ -1942,16 +2056,16 @@
       for (const op of ops) {
         if (op.type === "text" && op.value) {
           this.insertReplacementText(op.value);
-          await docsCaughtUp();
+          await this.settle();
         } else if (op.type === "bs" && op.count > 0) {
           for (let i = 0; i < op.count; i++) Adapter.backspace({});
-          await docsCaughtUp();
+          await this.settle();
         } else if (op.type === "delete_word") {
           this.deleteWordBackwardSync();
-          await docsCaughtUp();
+          await this.settle();
         } else if (op.type === "dedent") {
           sendKeyEvent("tab", { shift: true });
-          await docsCaughtUp();
+          await this.settle();
         }
       }
     }
@@ -1981,14 +2095,14 @@
         if (op.type === "text" && op.value) {
           for (const ch of op.value) {
             Adapter.right({ shift: true });
-            await docsCaughtUp();
+            await this.settle();
             this.insertReplacementText(ch);
-            await docsCaughtUp();
+            await this.settle();
           }
         } else if (op.type === "bs" && op.count > 0) {
           for (let i = 0; i < op.count; i++) {
             Adapter.left({});
-            await docsCaughtUp();
+            await this.settle();
           }
         }
       }
@@ -2001,25 +2115,25 @@
         case "substitute_char": {
           const n = c.entryCount || 1;
           repeat(n, () => Adapter.right({ shift: true }));
-          await docsCaughtUp();
+          await this.settle();
           this.insertReplacementText("");
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         case "substitute_line": {
           const again = { operator: "change", count: c.entryCount || 1 };
           if (this.selectForOperator(again) === null) this.selectWholeLines(again.count);
-          await docsCaughtUp();
+          await this.settle();
           this.insertReplacementText("");
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         case "change_to_eol": {
           this.selectToEol("change", c.entryCount || 1);
           this._lastSelType = "char";
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("change", reg);
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         case "change_operator_motion": {
@@ -2028,18 +2142,18 @@
           if (this.selectForOperator(again) === null) {
             this.selectByMotion(c.motion, c.entryCount || 1);
           }
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("change", reg);
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         case "change_operator_self": {
           const again = { operator: "change", count: c.entryCount || 1 };
           if (this.selectForOperator(again) === null) this.selectWholeLines(again.count);
           this._lastSelType = "line";
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("change", reg);
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         case "change_operator_textobj": {
@@ -2051,9 +2165,9 @@
             (c.textobj.type === "paragraph_inner" || c.textobj.type === "paragraph_around")
               ? "line"
               : "char";
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("change", reg);
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         default:
@@ -2703,9 +2817,9 @@
       }
       if (found === null) this.selectByMotion(motion, times);
       // Wait for Docs to apply the selection (selectionchange + mutation observers).
-      await docsCaughtUp();
+      await this.settle();
       this.applyOperator(operator, result.register);
-      await docsCaughtUp();
+      await this.settle();
     }
 
     async execOperatorSelf(result) {
@@ -2724,9 +2838,9 @@
       } else {
         this.setLastChange({ type: "operator_self", operator, count, register: result.register });
       }
-      await docsCaughtUp();
+      await this.settle();
       this.applyOperator(operator, result.register);
-      await docsCaughtUp();
+      await this.settle();
     }
 
     async execOperatorTextObj(result) {
@@ -2762,9 +2876,9 @@
         });
       }
       // Wait for selection extension to settle before applying.
-      await docsCaughtUp();
+      await this.settle();
       this.applyOperator(operator, result.register);
-      await docsCaughtUp();
+      await this.settle();
     }
 
     selectTextObject(textobj) {
@@ -3475,14 +3589,14 @@
         case "open_below":
           this.startInsert("open_below", count);
           if (!this.placeForInsert(id)) Adapter.end({});
-          await docsCaughtUp();
+          await this.settle();
           repeat(count, () => sendKeyEvent("enter", {}));
           this.modeAPI.setMode("insert");
           return;
         case "open_above": {
           this.startInsert("open_above", count);
           const placed = this.placeForInsert(id);
-          await docsCaughtUp();
+          await this.settle();
           for (let i = 0; i < (count || 1); i++) {
             if (!placed || i) Adapter.home({});
             sendKeyEvent("enter", {});
@@ -3505,7 +3619,7 @@
           return;
         case "insert_delete_word": {
           this.deleteWordBackwardSync();
-          await docsCaughtUp();
+          await this.settle();
           return;
         }
         case "insert_line_break":
@@ -3580,7 +3694,7 @@
           const r = { operator: "change", motion: { id: "right" }, count };
           const found = this.selectForOperator(r);
           if (found === null) repeat(count, () => Adapter.right({ shift: true }));
-          await docsCaughtUp();
+          await this.settle();
           if (found === null) this.insertReplacementText("");
           else this.applyOperator("change", result.register);
           this.modeAPI.setMode("insert");
@@ -3605,7 +3719,7 @@
           if (this.selectForOperator({ operator: "change", count }) === null) {
             this.selectWholeLines(count);
           }
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("change", result.register);
           return;
         }
@@ -3617,20 +3731,20 @@
             register: result.register,
           });
           if (this.selectToEol("change", count) === false) return;
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("change", result.register);
           return;
         }
         case "delete_to_eol": {
           if (this.selectToEol("delete", count) === false) return;
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("delete", result.register);
           this.setLastChange({ type: "command", id: "delete_to_eol", count });
           return;
         }
         case "yank_to_eol": {
           if (this.selectToEol("yank", count) === false) return;
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("yank", result.register);
           return;
         }
@@ -3645,7 +3759,7 @@
             repeat(count, () => id === "delete_char" ? Adapter.delete({}) : Adapter.backspace({}));
             return;
           }
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("delete", result.register);
           return;
         }
@@ -3661,9 +3775,9 @@
           if (found === false) return;
           if (found) {
             const end = this.position();
-            await docsCaughtUp();
+            await this.settle();
             this.applyOperator("toggle_case", result.register);
-            await docsCaughtUp();
+            await this.settle();
             this.noteText();
             this.nav.setCaretIndex(this.core().T.clamp(end - this.base), false);
             this._operated = null;
@@ -3671,10 +3785,10 @@
           }
           repeat(count, () => Adapter.right({ shift: true }));
           // Wait for selection extension to settle before toggling case.
-          await docsCaughtUp();
+          await this.settle();
           this.applyOperator("toggle_case", result.register);
           // Wait for the case change to apply, then return caret.
-          await docsCaughtUp();
+          await this.settle();
           Adapter.left({});
           return;
         }
@@ -4247,9 +4361,10 @@
           // last character on the line (Vim's EOL behavior)
         }
         const payload = times > 1 ? textVal.repeat(times) : textVal;
+        await this.settle();
         this.insertReplacementText(payload);
         if (cursorStay) {
-          await docsCaughtUp();
+          await this.settle();
           const len = payload.length;
           if (len > 0) nav.moveLeftBy(len, false);
         }
@@ -4294,21 +4409,23 @@
             nav.setCaretIndex(insIdx, false);
             this.noteText();
             insIdx += this.base + 1;
+            await this.settle();
             this.insertReplacementText("\n" + repeated.slice(0, -1));
           } else {
             nav.setCaretIndex(insIdx, false);
             this.noteText();
             insIdx += this.base;
+            await this.settle();
             this.insertReplacementText(repeated);
           }
           if (cursorStay) {
-            await docsCaughtUp();
+            await this.settle();
             try {
               await this.goTo(insIdx);
             } catch (_) {}
           } else {
             // Vim: after linewise p/P cursor lands on first non-blank of the first pasted line.
-            await docsCaughtUp();
+            await this.settle();
             try {
               await this.goTo(insIdx);
               const d = nav.firstNonBlankForwardDelta();
@@ -4329,7 +4446,7 @@
         this.insertReplacementText(payload);
       }
       if (cursorStay) {
-        await docsCaughtUp();
+        await this.settle();
         const lines = repeated.split("\n").length - 1;
         if (lines > 0) { for (let i = 0; i < lines; i++) Adapter.up({}); }
       }
@@ -4392,6 +4509,7 @@
     }
 
     insertReplacementText(replacement) {
+      wanted = null;
       this.noteText();
       const { text } = this.known || {}, { start, index } = this.nav.caretIndex();
       if (text && index >= 0) {
@@ -4401,6 +4519,8 @@
           text: text.slice(0, a) + str + text.slice(this.base + index),
           caret: a + str.length,
         };
+        const b = this.base + index;
+        this.unsure = { a, b, str, old: text, map: readMirror(), tries: 0 };
       }
       focusEditor();
       const iframe = document.querySelector("iframe.docs-texteventtarget-iframe");
@@ -4414,16 +4534,7 @@
         target.focus();
         tellDocs();
         this.pushChangePosition();
-        const dt = new DataTransfer();
-        dt.setData("text/plain", replacement);
-        const ev = new InputEvent("beforeinput", {
-          inputType: "insertReplacementText",
-          data: replacement,
-          dataTransfer: dt,
-          bubbles: true,
-          cancelable: true,
-        });
-        target.dispatchEvent(ev);
+        insertIntoDocs(replacement, target);
       } catch (_) {
         try {
           doc.execCommand("insertText", false, replacement);
@@ -4490,9 +4601,12 @@
         this.noteText();
         const end = this.base + text().length;
         if (from + a - 1 < this.base || from + b > end) await this.loadWhole();
-        this.nav.setCaretIndex(from + a - this.base, false);
-        if (b > a) this.nav.setCaretIndex(from + b - this.base, true);
-        await docsCaughtUp();
+        await this.select(from + a, from + b);
+        await this.settle();
+        if (!this.isSelected(from + a, from + b)) {
+          this._vimMsg("Stopped: Google Docs moved the cursor. Undo with u", true);
+          return false;
+        }
         const at = this.nav.caretIndex(), old = text(), map = readMirror();
         const head = old.slice(Math.max(0, at.start - 80), at.start) + str;
         const tail = old.slice(at.index, at.index + 80);
@@ -4502,8 +4616,7 @@
             same(now.slice(index), tail, "startsWith");
         };
         this.insertReplacementText(str);
-        for (let i = 0; i < 50 && !done(); i++) await sleep(10);
-        await docsCaughtUp();
+        await this.settle();
         this.noteText();
         if (!done() && old.slice(at.start, at.index) !== str) {
           this._vimMsg("Stopped: Google Docs didn't apply the change. Undo with u", true);
@@ -4641,9 +4754,9 @@
       this.nav.setCaretIndex(Math.min(core.p, at), false);
       this.nav.setCaretIndex(Math.max(core.p, at), true);
       this._lastSelType = "char";
-      await docsCaughtUp();
+      await this.settle();
       this.applyOperator(operator, register);
-      await docsCaughtUp();
+      await this.settle();
     }
 
     stub(_name) {}
