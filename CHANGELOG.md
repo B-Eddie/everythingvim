@@ -5,6 +5,10 @@
 - Google Docs: with Braille support off, commands could delete the wrong text. Now they leave the
   document alone and say which setting to turn on.
 - Google Docs: keys pressed while a document is still loading wait for it.
+- Google Docs: `j` and `k` in visual mode select the right characters. They could be one off.
+- Google Docs: `:s`, `:g`, `:sort` and `gv` work on text that is far from the cursor. They could change
+  the wrong place or stop halfway in Chrome.
+- Google Docs: pasting a long line several times (`3p`) pastes it exactly that many times.
 
 1.1.0
 

@@ -1518,6 +1518,8 @@
       };
       this.lastFind = null; // { dir: 'right'|'left', target: 'x', till: boolean }
       this.vlDisp = null; // visual-line displacement counter
+      this.rows = null; // How far visualRows() has gone, and from where.
+      this.docsAt = 0; // Where Docs' cursor was after the last settle().
       this.registers = { '"': { text: "", type: "char" } }; // in-memory registers with type
       this._lastSelType = "char";
       this._lastChange = null; // for '.' repeat
@@ -1588,6 +1590,15 @@
     async settle() {
       await docsCaughtUp();
       const isRange = () => !this.nav.getSelAndRange().sel?.isCollapsed;
+      if (wanted && wanted.anchor !== wanted.focus && this.isFar(wanted.anchor)) {
+        // Docs can ignore a selection that starts off the screen, and there is no telling: the next
+        // edit would then go where its cursor still is. With only the cursor there is, below.
+        const { anchor, focus } = wanted;
+        await this.select(anchor, anchor);
+        await this.settle();
+        this.docsAt = anchor;
+        await this.select(anchor, focus);
+      }
       if (wanted && this.selected && !(isRange() && this.modeAPI.isVisual())) {
         // Docs may have missed the move and still have text selected, which the next edit would
         // replace. It never misses a key.
@@ -1610,6 +1621,7 @@
       }
       wanted = null;
       this.selected = isRange();
+      this.docsAt = this.selected ? this.base + this.nav.caretIndex().focus : this.position();
       const { unsure } = this;
       this.unsure = null;
       if (unsure && await this.wentElsewhere(unsure)) {
@@ -1620,6 +1632,12 @@
         if (this.unsure) this.unsure.tries = unsure.tries + 1;
         await this.settle();
       }
+    }
+
+    // Whether a place is more than a few lines from where Docs' cursor was last.
+    isFar(at) {
+      const { docsAt = 0 } = this, a = Math.min(at, docsAt), b = Math.max(at, docsAt);
+      return b - a > 400 || (this.known?.text.slice(a, b).split("\n").length || 0) > 6;
     }
 
     isSelected(anchor, focus) {
@@ -1650,8 +1668,13 @@
         const at = this.nav.caretIndex(), { base } = this;
         const moved = base + at.start !== a || base + at.index !== b;
         for (let i = 0; !moved && i < 20 && readMirror() === map; i++) await sleep(10);
-        if (readMirror() === map) this.edited = null;
-        return readMirror() === map;
+      }
+      const expected = old.slice(0, a) + str + old.slice(b);
+      if (readMirror() !== map) this.noteText();
+      if (readMirror() === map || this.known.text !== expected) {
+        // The part that is there can look the same with the edit as without it, after pasting a
+        // line next to itself for example.
+        await this.readWhole();
       }
       const end = this.position();
       if (this.known.text === old) {
@@ -1660,17 +1683,23 @@
       }
       // Docs replaced c..d with `str` instead of a..b.
       const { text } = this.known, c = end - str.length, d = old.length - (text.length - end);
-      if ((c === a && d === b) || text === old.slice(0, a) + str + old.slice(b)) return false;
+      if ((c === a && d === b) || text === expected) return false;
       if (c < 0 || d < c || text !== old.slice(0, c) + str + old.slice(d)) return false;
       const inside = a <= c && d <= b; // Then the rest of a..b can still go.
       const lost = old.slice(c, d);
       if (!inside && (lost.length > 80 || lost.includes("\n"))) {
-        // With its formatting. Docs may undo more than this edit, which the caller then reports.
+        // With its formatting. But Docs can undo many edits at once, and then only the text can be
+        // put back.
         this.edited = null;
         clickMenu(MENU_ITEMS.undo);
         await waitForDocsMenu();
-        this.noteText();
-        return this.known.text === old;
+        if (await this.readWhole() === old) return true;
+        clickMenu(MENU_ITEMS.redo);
+        await waitForDocsMenu();
+        if (await this.readWhole() !== text) {
+          this.lost = true;
+          return false;
+        }
       }
       const [from, to] = inside ? [a, b - (d - c) + str.length] : [c, end];
       await this.select(from, to);
@@ -1680,6 +1709,17 @@
       if (this.unsure) this.unsure.tries = tries + 1;
       await this.settle();
       return !inside;
+    }
+
+    // Looks at the whole document again, whatever was known of it.
+    async readWhole() {
+      readMirror().whole = false;
+      await this.loadWhole();
+      const map = readMirror(), { text } = map;
+      this.edited = null;
+      this.base = 0;
+      this.known = { map, text, whole: true, caret: this.nav.caretIndex().index };
+      return text;
     }
 
     needsWhole(result) {
@@ -1723,18 +1763,24 @@
       const pane = document.querySelector(".kix-appview-editor"), top = pane?.scrollTop;
       sendKeyEvent("home", { control: true, shift: true });
       let at = this.nav.caretIndex().anchor; // Now counted from the document's start.
-      sendKeyEvent("home", { control: true });
-      sendKeyEvent("end", { control: true, shift: true });
-      // A key, which Docs never misses, so that it can't be left with everything selected.
-      sendKeyEvent("home", { control: true });
-      await this.settle();
+      let all = null;
+      for (let i = 0; i < 6 && readMirror().text !== all; i++) {
+        // A little after an edit Docs draws the mirror again, with only what is near the cursor.
+        if (i) await sleep(60);
+        sendKeyEvent("home", { control: true });
+        sendKeyEvent("end", { control: true, shift: true });
+        all = readMirror().text;
+        // A key, which Docs never misses, so that it can't be left with everything selected.
+        sendKeyEvent("home", { control: true });
+        await this.settle();
+      }
       const map = readMirror();
       if (near(map.text, at) !== here) {
         // In a table, Docs selects whole cells. Look for the place by its text.
         const [a, b] = here.split("\0"), found = map.text.indexOf(a + b);
         if (found >= 0) at = found + a.length;
       }
-      map.whole = true;
+      map.whole = map.text === all;
       this.nav.setCaretIndex(at, false);
       if (length) this.nav.setCaretIndex(at + length, true);
       await this.settle();
@@ -1804,6 +1850,7 @@
 
     async run(result) {
       if (!this.known?.whole || this.needsWhole(result)) await this.loadWhole();
+      if (!/^(display_)?(up|down)$/.test(result.motion?.id)) this.rows = null;
       if (this.modeAPI.isVisual() && result.command?.id !== "visual_reselect") {
         const mode = this.modeAPI.getMode();
         // Motions move the end of the selection, so only commands and operators end it.
@@ -2237,6 +2284,9 @@
         if (jump) this._recordJumpBeforeMove();
         if (this.coreMotion(id, count, this.modeAPI.isVisual(), args, has) !== null) return;
       }
+      if (this.modeAPI.getMode() === "visual" && /^(display_)?(up|down)$/.test(id)) {
+        return this.visualRows(/up$/.test(id) ? -count : count);
+      }
       const S = withShift ? { shift: true } : {};
       const nav = this.nav;
       const curMode = this.modeAPI.getMode();
@@ -2544,6 +2594,36 @@
       }
     }
 
+    // Moves the selection's end up or down rows on the screen. Docs goes to what is right above or
+    // below its cursor, so the arrow keys have to start in front of the character Vim's cursor is on,
+    // and a selection ends behind it.
+    async visualRows(count) {
+      const core = this.core(true);
+      if (!core) return;
+      const { T, p, st: { anchor } } = core, at = this.base + p;
+      const ends = [this.base + anchor, this.base + T.next(anchor)];
+      // Going on from where the first of several of these started keeps the column past short rows.
+      const was = this.rows?.at === at ? this.rows : { from: at, n: 0 };
+      const { from } = was, n = was.n + count;
+      await this.select(from, from);
+      await this.settle();
+      let before = from;
+      for (let i = 0; i < Math.abs(n); i++) {
+        before = this.position();
+        n < 0 ? Adapter.up() : Adapter.down();
+      }
+      await docsCaughtUp(); // Until then Docs would ignore the new selection.
+      const now = this.position(), { T: t } = this.core() || {};
+      if (!t) return;
+      const to = t.clamp(now - this.base), head = this.base + to, next = this.base + t.next(to);
+      // In the first or last row, the key goes to the end of it instead.
+      const edge = (now === 0 || now - this.base >= t.n) &&
+        t.lineNo(to) === t.lineNo(t.clamp(before - this.base));
+      this.rows = edge ? null : { from, n, at: head };
+      if (head >= ends[0]) await this.select(ends[0], next);
+      else await this.select(ends[1], head);
+    }
+
     // Runs one of the engine's commands on the copy and makes the same change in Docs, touching
     // only the characters that differ. Returns null if the text can't be read.
     async viaCore(run) {
@@ -2617,12 +2697,13 @@
     }
 
     // In visual line mode, widens the selection to whole lines, for `op`.
-    selectVisualLines(op) {
+    async selectVisualLines(op) {
       if (this.modeAPI.getMode() !== "visualLine") return;
       const core = this.core();
       const at = this.nav.caretIndex();
       if (!core || at.start == null) return;
       this.selectLines(core.T, Math.min(at.start, core.T.n), Math.min(at.index, core.T.n), op);
+      await this.settle();
     }
 
     selectedLines() {
@@ -4087,7 +4168,7 @@
         }
         case "visual_yank": {
           this._lastSelType = (this.modeAPI.getMode() === "visualLine") ? "line" : "char";
-          this.selectVisualLines("yank");
+          await this.selectVisualLines("yank");
           this.applyOperator("yank", result.register);
           this.modeAPI.setMode("normal");
           return;
@@ -4095,7 +4176,7 @@
         case "visual_delete":
         case "visual_delete_char": {
           this._lastSelType = (this.modeAPI.getMode() === "visualLine") ? "line" : "char";
-          this.selectVisualLines("delete");
+          await this.selectVisualLines("delete");
           this.applyOperator("delete", result.register);
           this.modeAPI.setMode("normal");
           return;
@@ -4103,7 +4184,7 @@
         case "visual_change":
         case "visual_substitute": {
           this._lastSelType = (this.modeAPI.getMode() === "visualLine") ? "line" : "char";
-          this.selectVisualLines("change");
+          await this.selectVisualLines("change");
           this.applyOperator("change", result.register); /* applyOperator sets insert */
           return;
         }
@@ -4599,6 +4680,7 @@
       const text = () => this.nav.extractDocumentText().replace(/\n$/, "");
       // One of them is all there is of the other: the mirror may end sooner than it did.
       const same = (x, y, side) => x[side](y) || y[side](x);
+      this.lost = false; // Set when an edit went to the wrong place and couldn't be taken back.
       for (const { a, b, str } of [...edits].sort((x, y) => y.a - x.a)) {
         this.noteText();
         const end = this.base + text().length;
@@ -4620,7 +4702,7 @@
         this.insertReplacementText(str);
         await this.settle();
         this.noteText();
-        if (!done() && old.slice(at.start, at.index) !== str) {
+        if (this.lost || (!done() && old.slice(at.start, at.index) !== str)) {
           this._vimMsg("Stopped: Google Docs didn't apply the change. Undo with u", true);
           return false;
         }
@@ -4628,7 +4710,16 @@
       return true;
     }
 
+    // For commands that would otherwise work on a part of the document and look finished.
+    async cannotReadAll() {
+      await this.loadWhole();
+      if (!readMirror() || readMirror().whole) return false;
+      this._vimMsg("Google Docs is busy. Nothing was changed, try again", true);
+      return true;
+    }
+
     async exSubstitute({ pat, rep, range, global, flags }) {
+      if (await this.cannotReadAll()) return;
       const core = this.core();
       if (!core) return this._vimMsg("Turn on Braille support in Docs to use :s", true);
       const edits = core.substituteEdits({
@@ -4668,6 +4759,7 @@
     }
 
     async exGlobalDelete(pat) {
+      if (await this.cannotReadAll()) return;
       const core = this.core();
       if (!core) return this._vimMsg("Turn on Braille support in Docs to use :g", true);
       const edits = core.globalDeleteEdits(pat);
@@ -4744,6 +4836,7 @@
     }
 
     async exSort(args) {
+      if (await this.cannotReadAll()) return;
       const core = this.core();
       if (!core) return this._vimMsg("Turn on Braille support in Docs to use :sort", true);
       const edits = core.sortEdits(String(args || ""));

@@ -9,6 +9,8 @@
 // - After an edit only the paragraphs around the cursor are there: as few as one on each side. More
 //   are added a moment after the cursor gets to the edge, which also puts the selection back where
 //   Docs has it. What is selected is always there.
+//   Sometimes that happens again some time after the edit.
+// - It ignores a selection that starts too far from its cursor to be on the screen.
 // - Now and then Docs misses a move of the selection. Here that is every 29th (or every
 //   MISSth), not one in several hundred.
 // - With Braille support off there is no text in the mirror: two zero-width characters, or a lone
@@ -117,14 +119,22 @@ function standIn(MISS) {
   }
   // After it has looked at the selection or set it, Docs ignores everything until the browser's
   // own report, which it takes for an echo.
-  let deaf = false, edge = 0, reports = 0;
+  let deaf = false, edge = 0, reports = 0, goal = null;
   d.addEventListener("selectionchange", (e) => {
     const skip = deaf || (e.isTrusted && ++reports % MISS === 0);
     deaf = e.isTrusted ? false : true;
+    // Sometimes only one end of a selection gets through.
+    if (skip && !sel.isCollapsed && reports % (2 * MISS) === 0) {
+      anchor = where(sel.anchorNode, sel.anchorOffset);
+    }
     if (skip || !sel.rangeCount) return;
-    anchor = where(sel.anchorNode, sel.anchorOffset);
-    focus = where(sel.focusNode, sel.focusOffset);
+    const was = [anchor, focus].join();
     const line = (i) => text().slice(0, i).split("\n").length - 1;
+    const start = where(sel.anchorNode, sel.anchorOffset);
+    if (!sel.isCollapsed && Math.abs(line(start) - line(focus)) > 30) return;
+    anchor = start;
+    focus = where(sel.focusNode, sel.focusOffset);
+    if (was !== [anchor, focus].join()) goal = null;
     const [a, b] = [anchor, focus].map(line);
     const last = text().split("\n").length;
     if (
@@ -134,6 +144,21 @@ function standIn(MISS) {
       setTimeout(() => draw(), 4 + 8 * (edge++ % 3));
     }
   });
+  // Edits that follow each other quickly are undone together.
+  const undone = [], redone = [];
+  let edited = 0, edits = 0, again;
+  for (const [name, from, to] of [["Undo", undone, redone], ["Redo", redone, undone]]) {
+    const button = document.body.appendChild(document.createElement("button"));
+    button.ariaLabel = name;
+    button.addEventListener("click", () => {
+      if (!from.length) return;
+      to.push(chars);
+      chars = from.pop();
+      edited = 0;
+      anchor = focus = Math.min(focus, chars.length);
+      draw(true);
+    });
+  }
   function put(str) {
     const a = Math.min(anchor, focus), b = Math.max(anchor, focus);
     if (text().slice(a, b) === str) { // The mirror stays, but the selection is Docs' again.
@@ -146,9 +171,15 @@ function standIn(MISS) {
       return;
     }
     const tag = chars[a]?.tag && chars[a - 1]?.tag === chars[a].tag ? chars[a].tag : undefined;
+    if (Date.now() - edited > 1000) undone.push([...chars]);
+    edited = Date.now();
+    redone.length = 0;
     chars.splice(a, b - a, ...[...str].map((ch) => ({ ch, tag })));
     anchor = focus = a + str.length;
     draw(true);
+    // Sometimes Docs draws it again a little later.
+    clearTimeout(again);
+    if (++edits % 3 === 0) again = setTimeout(() => draw(true), 30);
   }
   function erase(by) {
     if (anchor === focus) {
@@ -158,6 +189,8 @@ function standIn(MISS) {
   }
   function key(code, e) {
     if (hidden === "" && chars.length) hidden = "\u200b\u200b";
+    let i;
+    if (code !== 38 && code !== 40) goal = null;
     const t = text(),
       rowStart = () => {
         const ls = t.lastIndexOf("\n", focus - 1) + 1;
@@ -167,14 +200,17 @@ function standIn(MISS) {
       const le = (t + "\n").indexOf("\n", focus);
       return Math.min(le, rowStart() + ROW - 1);
     };
-    // The row above or below, in the same column if it is long enough.
+    // The row above or below, at the place nearest to right above or below the cursor. Letters
+    // aren't equally wide.
     const row = (by) => {
-      const col = focus - rowStart(), was = focus;
+      const width = (i) => /[il]/.test(t[i]) ? 3 : t[i] === "w" ? 9 : 6, was = focus;
+      if (goal === null) { for (goal = 0, i = rowStart(); i < focus; i++) goal += width(i); }
       const edge = by < 0 ? rowStart() - 1 : rowEnd() + 1;
       if (edge < 0) return 0;
       if (edge > chars.length) return chars.length;
       focus = edge;
-      const to = Math.min(rowStart() + col, rowEnd());
+      let to = rowStart();
+      for (let x = 0; to < rowEnd() && x + width(to) / 2 < goal; to++) x += width(to);
       focus = was;
       return to;
     };
@@ -218,6 +254,7 @@ function standIn(MISS) {
       tag: tagged.find(([a, b]) => a <= i && i < b)?.[2],
     }));
     anchor = focus = pos || 0;
+    undone.length = redone.length = edited = 0;
     box.focus();
     draw(true);
   };
@@ -245,6 +282,20 @@ const at = (line, col = 0) => M.slice(0, line).join("\n").length + (line ? 1 : 0
 // In a long document.
 const long = [
   [60, "GA!<Esc>", (l) => l[119] += "!"],
+  [
+    60,
+    "x:%s/line/LINE/<CR>",
+    (l) => l.forEach((x, i) => i === 60 ? l[i] = x.slice(1) : l[i] = x.replace("line", "LINE")),
+  ],
+  [60, ":%s/of/OF/<CR>", (l) => l.forEach((x, i) => l[i] = x.replace("of", "OF"))],
+  [60, ":%s/of/OF AND/<CR>", (l) => l.forEach((x, i) => l[i] = x.replace("of", "OF AND"))],
+  [0, ":$s/of/OF/<CR>", (l) => l[119] = "line 119 OF it"],
+  [0, "x:$s/of/OF/<CR>", (l) => (l[0] = l[0].slice(1), l[119] = "line 119 OF it")],
+  [0, "vjj<Esc>Gxgvd", (l) => (l[119] = l[119].slice(1), l.splice(0, 3, l[2].slice(1)))],
+  [60, "V50jd", (l) => l.splice(60, 51)],
+  [60, "v50jd", (l) => l.splice(60, 51, l[110].slice(1))],
+  [60, "v50kd", (l) => l.splice(10, 51, l[60].slice(1))],
+  [60, "VGoggd", (l) => l.splice(0, 120, "")],
   [60, "ggx", (l) => l[0] = l[0].slice(1)],
   [60, "xggx", (l) => (l[0] = l[0].slice(1), l[60] = l[60].slice(1))],
   [60, "xGx", (l) => (l[119] = l[119].slice(1), l[60] = l[60].slice(1))],
@@ -407,12 +458,29 @@ const cases = [
   ],
   [LONG + "\nend", 80, "v$hd", LONG.slice(0, 80) + "\nend"],
   [LONG + "\nend", 0, "yyjp", LONG + "\n" + LONG + "\nend"],
+  ...[1, 2, 3, 5].flatMap((n) =>
+    ["p", "P"].map((p) => [LONG + "\nend", 0, `yy${n}${p}`, (LONG + "\n").repeat(n + 1) + "end"])
+  ),
+  ["ab\nab\nab\nab\nend", 4, "yy3px", "ab\nab\nb\n" + "ab\n".repeat(4) + "end"],
   ["one\ntwo", 0, "GA end<Esc>ggwdw", "one\nend"],
   ["one two\nthree", 0, "Gggdw", "two\nthree"],
   ["  one ", 3, "0dw", "one "],
   ["  one two", 0, "/ two<CR>x", "  onetwo"],
   ["abc\nabc\nabc", 0, "vjd", "bc\nabc"],
   ["abc\nabc\nabc", 0, "vjjd", "bc"],
+  ["abcd\nefgh\nijkl", 1, "vjd", "agh\nijkl"],
+  ["wood\nillo\nabcd", 0, "vjd", "llo\nabcd"],
+  ["wabc\nwill\nabcd", 1, "vjd", "wll\nabcd"],
+  ["will\nwabc\nabcd", 3, "vjd", "wilc\nabcd"],
+  ["abcd\nefgh\nijkl", 5, "vkd", "fgh\nijkl"],
+  ["abcd\nefgh\nabcd", 7, "vjkkd", "abh\nabcd"],
+  ["abcd\nefgh\nabcd", 12, "vkkjd", "abcd\nefd"],
+  ["abcdef\na\nabcdef", 4, "vjjd", "abcdf"],
+  ["abcdef\na\nabcdef", 4, "v2jkd", "abcd\nabcdef"],
+  ["abcd\n\nabcd", 1, "vjd", "aabcd"],
+  ["abcd\nefgh", 1, "vjy$p", "abcdbcd\nef\nefgh"],
+  ["abcd\nefgh\nabcd\nefgh", 1, "vj<Esc>0kvjd", "fgh\nabcd\nefgh"],
+  [LONG + "\nend", 5, "vjd", LONG.slice(0, 5) + LONG.slice(96) + "\nend"],
   ["one\ntwo\nthree", 0, "Gx``x", "ne\ntwo\nhree"],
   ["  one\ntwo\nthree", 0, "Gx''x", "  ne\ntwo\nhree"],
   ["one two", 0, "ve<Esc>x", "on two"],
